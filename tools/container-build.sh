@@ -1,9 +1,11 @@
 #!/bin/bash
 # Runs inside the Docker container started by tools/build.sh: userspace (mGBA core, frontend, init), the initramfs, the kernel with the
 # initramfs built in, and the card image. Sources and build trees are kept in Docker volumes.
+# ONLY=userspace stops after the frontend and init (out/cart, out/init): enough for tools/test.sh and CI.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-MGBA_COMMIT=${MGBA_COMMIT:-master}
+# the core is pinned: its save-state format and timing are part of what a release ships
+MGBA_COMMIT=${MGBA_COMMIT:-7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6}
 TINYALSA_TAG=1.1.1
 CC=aarch64-linux-gnu-gcc
 step() { echo "== $(date +%H:%M:%S) $*"; }
@@ -16,7 +18,9 @@ fi
 cd /build
 [ -d mgba ] || git clone -q https://github.com/libretro/mgba.git mgba
 [ -d tinyalsa ] || git clone -q --branch $TINYALSA_TAG --depth 1 https://github.com/tinyalsa/tinyalsa.git tinyalsa
-git -C mgba reset -q --hard && git -C mgba checkout -q "$MGBA_COMMIT"
+git -C mgba reset -q --hard
+git -C mgba cat-file -e "$MGBA_COMMIT^{commit}" 2>/dev/null || git -C mgba fetch -q origin
+git -C mgba checkout -q "$MGBA_COMMIT"
 python3 /w/tools/patch-mgba.py mgba
 echo "mgba $(git -C mgba rev-parse --short HEAD)" > /w/out/versions.txt
 
@@ -31,11 +35,20 @@ fi
 make -C mgba/build-a64 mgba_libretro -j"$(nproc)" >>/build/mgba.log 2>&1 || { tail -30 /build/mgba.log; exit 1; }
 
 step "frontend and init (static)"
-$CC -O2 -Wall -static -o /build/cart /w/src/cart.c tinyalsa/src/pcm.c tinyalsa/src/mixer.c -Itinyalsa/include -Imgba/src/platform/libretro \
+CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c"
+INIT_SRC="init.c maintenance.c settings.c storage.c hwwdt.c"
+# OneCart's own sources build without warnings; the core and tinyalsa are linked as they come
+rm -rf /build/obj && mkdir -p /build/obj
+for f in $(echo $CART_SRC $INIT_SRC | tr ' ' '\n' | sort -u); do
+  $CC -O2 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Werror -Itinyalsa/include -Imgba/src/platform/libretro \
+    -c /w/src/$f -o /build/obj/${f%.c}.o
+done
+$CC -O2 -static -o /build/cart $(printf '/build/obj/%s ' ${CART_SRC//.c/.o}) tinyalsa/src/pcm.c tinyalsa/src/mixer.c -Itinyalsa/include \
   mgba/build-a64/mgba_libretro.a -lm -lpthread
-$CC -O2 -Wall -static -o /build/init /w/src/init.c
+$CC -O2 -static -o /build/init $(printf '/build/obj/%s ' ${INIT_SRC//.c/.o})
 aarch64-linux-gnu-strip /build/cart /build/init
 cp /build/cart /build/init /w/out/
+[ "${ONLY:-}" = userspace ] && exit 0
 python3 /w/tools/mkcpio.py /w/out/initramfs.cpio /build/init /build/cart
 
 step "kernel"
