@@ -39,7 +39,8 @@
 static struct {
     int rotate;            /* how the framebuffer is turned relative to the landscape picture: 0, 90, 180, 270; -1 ("auto"): 270 on a
                             * portrait panel (RG28XX), else 0 */
-    int scale_fill;        /* 0: largest whole-number scale (sharp); 1: as large as the panel allows keeping the aspect; 2: the whole panel */
+    int scale_fill;        /* 0: largest whole-number scale (sharp); 1: as large as the panel allows keeping the aspect; 2: the whole panel;
+                            * 3: crop (keeping the aspect, as large as covers the panel, the edges cut off) */
     int volume;            /* 0..20 */
     int brightness;        /* 0..20 */
     int ff_speed;          /* frames per shown frame while fast-forwarding */
@@ -50,7 +51,8 @@ static struct {
     int screen_filter;     /* 0: none; 1: scanlines; 2: LCD grid (the last row/column of each game pixel drawn at half brightness) */
     int colors;            /* 0: as the game draws them; 1: the GBA LCD's colours (the core's colour correction) */
     int ghosting;          /* the core's interframe blending: 0 off, 1 simple, 2 smart, 3 LCD ghosting */
-} cfg = { -1, 1, 14, 14, 4, 30, 6, 5, 0, 0, 0, 0 };
+    int start_muted;       /* 1: every power-on starts at volume 0 (somewhere quiet), raised with the volume buttons */
+} cfg = { -1, 1, 14, 14, 4, 30, 6, 5, 0, 0, 0, 0, 0 };
 static volatile int core_options_changed;   /* colours or ghosting changed in the menu: the core reads its options again */
 
 static char card[256], gamedir[256], rom[512], sav[512], state[512], logpath[512], ini[512];
@@ -100,6 +102,7 @@ static void read_ini(void)
         else if (!strcmp(key, "screen_filter")) cfg.screen_filter = v;
         else if (!strcmp(key, "colors")) cfg.colors = v;
         else if (!strcmp(key, "ghosting")) cfg.ghosting = v;
+        else if (!strcmp(key, "start_muted")) cfg.start_muted = v;
     }
     fclose(f);
 }
@@ -111,6 +114,7 @@ static void write_ini_levels(void)
     struct { const char *key; int value; int done; } kv[] = {
         { "volume", cfg.volume, 0 }, { "brightness", cfg.brightness, 0 }, { "ff_speed", cfg.ff_speed, 0 }, { "scale_fill", cfg.scale_fill, 0 },
         { "screen_filter", cfg.screen_filter, 0 }, { "colors", cfg.colors, 0 }, { "ghosting", cfg.ghosting, 0 },
+        { "start_muted", cfg.start_muted, 0 },
     };
     const int nkv = sizeof kv / sizeof kv[0];
     char buf[8192] = "";
@@ -529,7 +533,15 @@ static inline uint32_t filtered(uint32_t v, int x, int y)
 static void layout(void)
 {
     if (!src_w || !src_h) return;
-    if (cfg.scale_fill == 2) {
+    /* the picture's full scaled size; crop scales past the panel and only the middle (lw x lh) is drawn */
+    int full_w, full_h, cx = 0, cy = 0;
+    if (cfg.scale_fill == 3) {
+        full_w = lw; full_h = src_h * lw / src_w;
+        if (full_h < lh) { full_h = lh; full_w = src_w * lh / src_h; }
+        cx = (full_w - lw) / 2;
+        cy = (full_h - lh) / 2;
+        pic_w = lw; pic_h = lh;
+    } else if (cfg.scale_fill == 2) {
         pic_w = lw; pic_h = lh;
     } else if (cfg.scale_fill) {
         pic_w = lw; pic_h = src_h * lw / src_w;
@@ -539,10 +551,11 @@ static void layout(void)
         if (k < 1) k = 1;
         pic_w = src_w * k; pic_h = src_h * k;
     }
+    if (cfg.scale_fill != 3) { full_w = pic_w; full_h = pic_h; }
     pic_x = (lw - pic_w) / 2;
     pic_y = (lh - pic_h) / 2;
-    for (int x = 0; x < pic_w; x++) xmap[x] = x * src_w / pic_w;
-    for (int y = 0; y < pic_h; y++) ymap[y] = y * src_h / pic_h;
+    for (int x = 0; x < pic_w; x++) xmap[x] = (x + cx) * src_w / full_w;
+    for (int y = 0; y < pic_h; y++) ymap[y] = (y + cy) * src_h / full_h;
     for (int x = 0; x < pic_w; x++) xedge[x] = x + 1 == pic_w || xmap[x + 1] != xmap[x];
     for (int y = 0; y < pic_h; y++) yedge[y] = y + 1 == pic_h || ymap[y + 1] != ymap[y];
 }
@@ -777,6 +790,32 @@ static void backlight_apply(void)
 static int in_fd[MAX_DEV], in_n;
 static uint32_t in_seen;   /* event nodes already open: input_open() run again picks up devices that appeared since (late probes) */
 static uint8_t held[KEY_MAX + 1];
+
+/* Hold to repeat: a press acts at once; held for 0.4 s it repeats, each repeat 15% sooner than the last, down to every 30 ms. */
+static double rep_at[KEY_MAX + 1];
+static int rep_n[KEY_MAX + 1];
+static void rep_press(int code) { rep_at[code] = now() + 0.4; rep_n[code] = 0; }
+static int rep_due(int code)
+{
+    if (!held[code] || !rep_at[code] || now() < rep_at[code]) return 0;
+    double iv = 0.15 * pow(0.85, rep_n[code]++);
+    rep_at[code] = now() + (iv < 0.03 ? 0.03 : iv);
+    return 1;
+}
+
+/* volume and brightness from the buttons, shown on the volume/brightness bar; written to onecart.ini once the buttons settle */
+static double levels_changed;
+static void level_step(int brightness, int d)
+{
+    if (brightness) {
+        cfg.brightness = cfg.brightness + d < 1 ? 1 : cfg.brightness + d > 20 ? 20 : cfg.brightness + d;
+        backlight_apply();
+    } else cfg.volume = cfg.volume + d < 0 ? 0 : cfg.volume + d > 20 ? 20 : cfg.volume + d;
+    osd.kind = brightness ? OSD_BRIGHTNESS : OSD_VOLUME;
+    osd.value = brightness ? cfg.brightness : cfg.volume;
+    osd.until = now() + 1.2;
+    levels_changed = now();
+}
 static int turbo_a, turbo_b;
 static unsigned frame_no;
 
@@ -1102,7 +1141,7 @@ static void battery_text(char *out, size_t n)
     snprintf(out, n, "BATTERY %s%%%s", cap, !strncmp(status, "Charging", 8) ? ", CHARGING" : !strncmp(status, "Full", 4) ? ", FULL" : "");
 }
 
-enum { M_RESUME, M_SAVE, M_LOAD, M_VOLUME, M_BRIGHTNESS, M_FF, M_SCALE, M_FILTER, M_COLORS, M_GHOSTING, M_RESET, M_POWER, M_COUNT };
+enum { M_RESUME, M_SAVE, M_LOAD, M_VOLUME, M_MUTED, M_BRIGHTNESS, M_FF, M_SCALE, M_FILTER, M_COLORS, M_GHOSTING, M_RESET, M_POWER, M_COUNT };
 static const int ff_speeds[] = { 2, 3, 4, 6, 8 };
 static uint32_t menu_buf[MAX_W * MAX_H];
 
@@ -1137,9 +1176,10 @@ static void menu_draw(int sel, const char *note)
         case M_SAVE: snprintf(row, sizeof row, "SAVE TO SLOT"); break;
         case M_LOAD: snprintf(row, sizeof row, "LOAD SLOT"); break;
         case M_VOLUME: snprintf(row, sizeof row, "VOLUME        < %2d >", cfg.volume); break;
+        case M_MUTED: snprintf(row, sizeof row, "START MUTED   < %s >", cfg.start_muted ? "YES" : "NO"); break;
         case M_BRIGHTNESS: snprintf(row, sizeof row, "BRIGHTNESS    < %2d >", cfg.brightness); break;
         case M_FF: snprintf(row, sizeof row, "FAST-FORWARD  < %dX >", cfg.ff_speed); break;
-        case M_SCALE: snprintf(row, sizeof row, "PICTURE       < %s >", cfg.scale_fill == 2 ? "STRETCH" : cfg.scale_fill ? "FILL" : "SHARP"); break;
+        case M_SCALE: snprintf(row, sizeof row, "PICTURE       < %s >", cfg.scale_fill == 3 ? "CROP" : cfg.scale_fill == 2 ? "STRETCH" : cfg.scale_fill ? "FILL" : "SHARP"); break;
         case M_FILTER: snprintf(row, sizeof row, "FILTER        < %s >", cfg.screen_filter == 1 ? "SCANLINES" : cfg.screen_filter == 2 ? "LCD GRID" : "NONE"); break;
         case M_COLORS: snprintf(row, sizeof row, "COLORS        < %s >", cfg.colors ? "GBA LCD" : "NATIVE"); break;
         case M_GHOSTING: {
@@ -1152,7 +1192,7 @@ static void menu_draw(int sel, const char *note)
         }
         if (i == sel) draw_text(menu_buf, lw, lh, x0 - 4, y, 3, 0xffd040, ">");
         draw_text(menu_buf, lw, lh, x0 + 20, y, 3, i == sel ? 0xffd040 : 0xe0e0e8, row);
-        y += 28;
+        y += 27;
     }
     y += 4;
     draw_text(menu_buf, lw, lh, x0, y, 2, note && note[0] ? 0x80e080 : 0x808090,
@@ -1163,7 +1203,8 @@ static void menu_draw(int sel, const char *note)
 /* runs until the player leaves the menu; returns 1 when they chose to power off */
 static int menu(void)
 {
-    int sel = 0, confirm_reset = 0;
+    static int sel;   /* the row last used: the menu opens on it again */
+    int confirm_reset = 0;
     char note[64] = "";
     char slot[600];
     snprintf(slot, sizeof slot, "%s.1", state);
@@ -1175,17 +1216,26 @@ static int menu(void)
         if (stop_requested || menu_signal) { menu_signal = 0; return 0; }
         struct pollfd pf[MAX_DEV];
         for (int d = 0; d < in_n; d++) pf[d] = (struct pollfd){ in_fd[d], POLLIN, 0 };
-        poll(pf, in_n, 250);
+        poll(pf, in_n, 30);
         int changed = 0, settings = 0;
+        /* the buttons pressed since the last pass, then the held ones that repeat now */
+        int presses[64], np = 0;
         for (int d = 0; d < in_n; d++) {
             struct input_event ev[32];
             ssize_t r;
             while ((r = read(in_fd[d], ev, sizeof ev)) > 0)
                 for (size_t k = 0; k < (size_t)r / sizeof ev[0]; k++) {
                     if (ev[k].type != EV_KEY || ev[k].code > KEY_MAX) continue;
-                    int code = ev[k].code;
-                    held[code] = ev[k].value != 0;
-                    if (ev[k].value != 1) continue;
+                    held[ev[k].code] = ev[k].value != 0;
+                    if (ev[k].value == 1 && np < 64) { presses[np++] = ev[k].code; rep_press(ev[k].code); }
+                }
+        }
+        static const int repeating[] = { BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT, KEY_VOLUMEUP, KEY_VOLUMEDOWN };
+        for (unsigned i = 0; i < sizeof repeating / sizeof repeating[0]; i++)
+            if (np < 64 && rep_due(repeating[i])) presses[np++] = repeating[i];
+        {
+                for (int k = 0; k < np; k++) {
+                    int code = presses[k];
                     changed = 1;
                     if (code != BTN_EAST || sel != M_RESET) confirm_reset = 0;
                     note[0] = 0;
@@ -1213,7 +1263,8 @@ static int menu(void)
                             settings = 1;
                             break;
                         }
-                        case M_SCALE: cfg.scale_fill = (cfg.scale_fill + step + 3) % 3; settings = 1; break;
+                        case M_MUTED: cfg.start_muted = !cfg.start_muted; settings = 1; break;
+                        case M_SCALE: cfg.scale_fill = (cfg.scale_fill + step + 4) % 4; settings = 1; break;
                         case M_FILTER: cfg.screen_filter = (cfg.screen_filter + step + 3) % 3; settings = 1; break;
                         case M_COLORS: cfg.colors = !cfg.colors; core_options_changed = 1; settings = 1; break;
                         case M_GHOSTING: cfg.ghosting = (cfg.ghosting + step + 4) % 4; core_options_changed = 1; settings = 1; break;
@@ -1238,7 +1289,8 @@ static int menu(void)
                             osd.kind = OSD_RESET; osd.until = now() + 1;
                             return 0;
                         case M_POWER: return 1;
-                        case M_SCALE: cfg.scale_fill = (cfg.scale_fill + 1) % 3; settings = 1; break;
+                        case M_MUTED: cfg.start_muted = !cfg.start_muted; settings = 1; break;
+                        case M_SCALE: cfg.scale_fill = (cfg.scale_fill + 1) % 4; settings = 1; break;
                         case M_FILTER: cfg.screen_filter = (cfg.screen_filter + 1) % 3; settings = 1; break;
                         case M_COLORS: cfg.colors = !cfg.colors; core_options_changed = 1; settings = 1; break;
                         case M_GHOSTING: cfg.ghosting = (cfg.ghosting + 1) % 4; core_options_changed = 1; settings = 1; break;
@@ -1315,6 +1367,7 @@ int main(int argc, char **argv)
     hwwdt_open();
     hwwdt_feed();
     read_ini();
+    if (cfg.start_muted) cfg.volume = 0;
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);
     signal(SIGUSR2, on_menu_signal);
@@ -1382,7 +1435,6 @@ int main(int argc, char **argv)
     int rewinding = 0, ff_toggle = 0, power_down_pressed = 0;
     double reset_since = 0, menu_down_at = 0;
     int menu_chord = 0, open_menu = 0;
-    double levels_changed = 0;  /* volume or brightness changed: written to onecart.ini once the buttons settle */
 
     int devices_ready = 0;
     while (!stop_requested) {
@@ -1411,23 +1463,15 @@ int main(int argc, char **argv)
                         else if (!down && !menu_chord && now() - menu_down_at < 0.6) open_menu = 1;
                     } else if (press && held[BTN_MODE]) menu_chord = 1;
                     if (!press) continue;
-                    if ((code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) && held[BTN_MODE]) {
-                        cfg.brightness += code == KEY_VOLUMEUP ? 1 : -1;
-                        cfg.brightness = cfg.brightness < 1 ? 1 : cfg.brightness > 20 ? 20 : cfg.brightness;
-                        backlight_apply();
-                        osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2; levels_changed = now();
-                    } else if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
-                        cfg.volume += code == KEY_VOLUMEUP ? 1 : -1;
-                        cfg.volume = cfg.volume < 0 ? 0 : cfg.volume > 20 ? 20 : cfg.volume;
-                        osd.kind = OSD_VOLUME; osd.value = cfg.volume; osd.until = now() + 1.2; levels_changed = now();
+                    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
+                        level_step(held[BTN_MODE], code == KEY_VOLUMEUP ? 1 : -1);
+                        rep_press(code);
                     }
                     if (held[BTN_MODE]) {
                         switch (code) {
                         case BTN_DPAD_UP: case BTN_DPAD_DOWN:
-                            cfg.brightness += code == BTN_DPAD_UP ? 1 : -1;
-                            cfg.brightness = cfg.brightness < 1 ? 1 : cfg.brightness > 20 ? 20 : cfg.brightness;
-                            backlight_apply();
-                            osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2; levels_changed = now();
+                            level_step(1, code == BTN_DPAD_UP ? 1 : -1);
+                            rep_press(code);
                             break;
                         case BTN_TR: ff_toggle = !ff_toggle; osd.kind = OSD_FF; osd.until = now() + (ff_toggle ? 1.0 : 0.3); break;
                         case BTN_EAST: turbo_a = !turbo_a; osd.kind = OSD_TURBO; osd.until = now() + 0.8; break;
@@ -1463,6 +1507,12 @@ int main(int argc, char **argv)
                 reset_since = -1;
             }
         } else reset_since = 0;
+
+        /* volume and brightness buttons held down repeat */
+        if (rep_due(KEY_VOLUMEUP)) { level_step(held[BTN_MODE], 1); menu_chord = 1; }
+        if (rep_due(KEY_VOLUMEDOWN)) { level_step(held[BTN_MODE], -1); menu_chord = 1; }
+        if (held[BTN_MODE] && rep_due(BTN_DPAD_UP)) { level_step(1, 1); menu_chord = 1; }
+        if (held[BTN_MODE] && rep_due(BTN_DPAD_DOWN)) { level_step(1, -1); menu_chord = 1; }
 
         /* rewind (L2 held), fast-forward (R2 held, or toggled with Menu+R1) */
         rewinding = held[BTN_TL2] && !held[BTN_MODE];
