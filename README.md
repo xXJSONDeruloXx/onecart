@@ -76,7 +76,7 @@ Held with another button, Menu is a modifier instead:
 3. Copy your own `.gba` ROM into the root of the card. To keep your progress from another emulator, copy its `.sav` too, named like the ROM.
 4. Put the card in slot 1 and power on.
 
-Tested on the RG28XX; the other models use the same kernel and drivers with their own device trees (from ROCKNIX), and reports are welcome.
+Tested on the RG28XX and RG40XX-H; the other models use the same kernel and drivers with their own device trees (from ROCKNIX), and reports are welcome.
 
 To update, copy the new `boot/` and `extlinux/` folders from a release image over the ones on the card: saves, states, settings and
 `model.txt` stay. Cards from before v0.2.0 also need the new boot loader to read `model.txt` (on the RG28XX they work without it): write
