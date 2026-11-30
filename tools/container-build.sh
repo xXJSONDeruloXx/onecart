@@ -69,5 +69,8 @@ mkfs.vfat -F 32 -n CART /build/part.img >/dev/null
 export MTOOLS_SKIP_CHECK=1
 mcopy -s -i /build/part.img /build/img/* ::/
 dd if=/build/part.img of=$IMG bs=1M seek=16 conv=notrunc status=none
+# the final slot-1 card (SLOT1=1): the cartridge boot loader at 8 KiB, where the boot ROM looks for it. Left out of development images, which
+# go on the slot-2 card: the boot ROM can boot from that slot too when slot 1 fails, and must then find nothing there
+[ -n "${SLOT1:-}" ] && dd if=/w/out/uboot/cart.bin of=$IMG bs=1024 seek=8 conv=notrunc status=none
 rm -rf /build/img /build/part.img
 mdir -i $IMG@@16M ::/ | tail -n +4

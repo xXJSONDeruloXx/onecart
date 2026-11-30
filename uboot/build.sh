@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds TF-A bl31 and U-Boot for the RG28XX in Docker (inputs from the MicroDeck project: DRAM patch, RAM defconfig).
 #   uboot/build.sh fel      loaded over FEL from muOS: boots OneCart from slot 2 with the watchdog running; any failure resets to muOS
+#   uboot/build.sh cart     the cartridge: written at 8 KiB on the card, boots OneCart from slot 1
 # Output: out/uboot/<variant>.bin
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,9 +21,10 @@ patch -p1 -s < /w/uboot/0001-dram.patch
 cat /w/uboot/rg40xx-h-mmc2.dtsi >> dts/upstream/src/arm64/allwinner/sun50i-h700-anbernic-rg35xx-2024.dts
 cp /w/uboot/$cfg configs/
 make -s CROSS_COMPILE=aarch64-linux-gnu- $cfg
-cat /w/uboot/fel-debug.config /w/uboot/$variant.config >> .config
+[ $variant = fel ] && cat /w/uboot/fel-debug.config >> .config
+cat /w/uboot/$variant.config >> .config
 make -s CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-grep -E 'SLOT_EXTRA|BOOTCOMMAND=|^CONFIG_WDT|WATCHDOG_AUTOSTART' .config
+grep -E 'SLOT_EXTRA|BOOTCOMMAND=|BOOTDELAY|^CONFIG_WDT|WATCHDOG_AUTOSTART|CMD_POWEROFF|SYSRESET' .config
 make -s -j\$(nproc) CROSS_COMPILE=aarch64-linux-gnu- BL31=/src/tfa/build/sun50i_h616/release/bl31.bin SCP=/dev/null
 mkdir -p /w/out/uboot && cp u-boot-sunxi-with-spl.bin /w/out/uboot/$variant.bin
 ls -la /w/out/uboot/$variant.bin

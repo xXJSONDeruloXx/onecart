@@ -11,6 +11,6 @@ path() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
 ROCKNIX=${ROCKNIX:-/c/Users/kurt/steamos-rg40xx/cache}
 [ -f "$ROCKNIX/boot/KERNEL" ] || { echo "no ROCKNIX kernel in $ROCKNIX/boot (steamos-rg40xx tools/fetch-rocknix.sh)"; exit 1; }
 if [ -n "${ROM:-}" ]; then cp "$ROM" out/rom.gba; else rm -f out/rom.gba; fi
-MSYS_NO_PATHCONV=1 docker run --rm -e DEBUG_SECONDS="${DEBUG_SECONDS:-}" -e ROM_NAME="$(basename "${ROM:-}")" -v "$(path "$ROOT"):/w" -v "$(path "$ROCKNIX"):/rocknix:ro" -v onecart-build:/build -v onecart-kernel:/kbuild \
+MSYS_NO_PATHCONV=1 docker run --rm -e DEBUG_SECONDS="${DEBUG_SECONDS:-}" -e SLOT1="${SLOT1:-}" -e ROM_NAME="$(basename "${ROM:-}")" -v "$(path "$ROOT"):/w" -v "$(path "$ROCKNIX"):/rocknix:ro" -v onecart-build:/build -v onecart-kernel:/kbuild \
   debian:trixie bash /w/tools/container-build.sh
 ls -l out/onecart.img out/kernel/Image
