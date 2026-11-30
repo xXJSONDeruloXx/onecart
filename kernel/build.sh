@@ -58,7 +58,7 @@ if [ ! -f $K/linux/.onecart-configured ]; then
 fi
 
 # bump when the options below change
-CONFIG_REV=3
+CONFIG_REV=5
 if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
   step "configuration"
   cd $K/linux
@@ -72,14 +72,18 @@ if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
   scripts/config -e CONFIG_USB_G_SERIAL -e CONFIG_U_SERIAL_CONSOLE
   # nothing but the game ever reaches the panel: no text console, no logo
   scripts/config -d CONFIG_FRAMEBUFFER_CONSOLE -d CONFIG_LOGO
+  # trial kernels are booted from the running system (kexec) before they replace the one on the card: a bad one only costs a reset
+  scripts/config -e CONFIG_KEXEC_FILE -e CONFIG_KEXEC
   # a smaller Image loads faster from the card: no network, GPU, USB host, other filesystems, modules or virtualization
   for opt in NET DRM_PANFROST DRM_LIMA MEDIA_SUPPORT SND_USB_AUDIO USB_EHCI_HCD USB_OHCI_HCD USB_STORAGE USB_HID BTRFS_FS EXT4_FS SQUASHFS \
     F2FS_FS FUSE_FS OVERLAY_FS NFS_FS BPF_SYSCALL KVM VIRTUALIZATION MODULES KALLSYMS_ALL PROFILING PCI SCSI ATA SWAP ZRAM CGROUPS NAMESPACES \
-    SECURITY AUDIT SUN4I_EMAC WATCHDOG; do
+    SECURITY AUDIT SUN4I_EMAC WATCHDOG SERIAL_8250 NTFS3_FS BLK_DEV_LOOP CRYPTO_JITTERENTROPY NUMA HUGETLBFS BLK_DEV_DM MD LEDS_TRIGGER_CPU PPS \
+    USB_ACM USB_WDM I2C_CHARDEV CRYPTO_DEV_SUN8I_CE SYSTEM_TRUSTED_KEYRING ASYMMETRIC_KEY_TYPE IOSCHED_BFQ MQ_IOSCHED_KYBER QUOTA SERIAL_DEV_BUS \
+    ARM_SCMI_PROTOCOL DEBUG_FS; do
     scripts/config -d CONFIG_$opt
   done
   make "${M[@]}" olddefconfig </dev/null >/dev/null
-  for opt in USB_G_SERIAL U_SERIAL_CONSOLE DRM_SUN4I DRM_PANEL_MIPI SND_SUN4I_CODEC MMC_SUNXI VFAT_FS MFD_AXP20X_I2C INPUT_AXP20X_PEK KEYBOARD_GPIO IIO BLK_DEV_INITRD DEVMEM; do grep -E "^CONFIG_$opt=y" .config || { echo "CONFIG_$opt did not stick"; grep -E "CONFIG_$opt" .config; exit 1; }; done
+  for opt in KEXEC_FILE USB_G_SERIAL U_SERIAL_CONSOLE DRM_SUN4I DRM_PANEL_MIPI SND_SUN4I_CODEC MMC_SUNXI VFAT_FS MFD_AXP20X_I2C INPUT_AXP20X_PEK KEYBOARD_GPIO IIO BLK_DEV_INITRD DEVMEM; do grep -E "^CONFIG_$opt=y" .config || { echo "CONFIG_$opt did not stick"; grep -E "CONFIG_$opt" .config; exit 1; }; done
   for opt in SUNXI_WATCHDOG FRAMEBUFFER_CONSOLE; do grep -q "^CONFIG_$opt=y" .config && { echo "CONFIG_$opt is still in"; exit 1; }; done
   echo $CONFIG_REV > .onecart-config-rev
 fi

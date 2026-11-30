@@ -20,7 +20,9 @@
 #include <sys/mman.h>
 #include <termios.h>
 #include <sys/mount.h>
+#include <linux/reboot.h>
 #include <sys/reboot.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -188,7 +190,7 @@ static void shell_put(int fd, FILE *out, const char *path, size_t size)
 
 /* a command line on the USB serial console (tools/oc.py on the PC): a running OneCart can be inspected, updated and reset without hands
  * or a second system. Started after the game, so it costs no boot time.
- *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | menu | restart (save first) | reset
+ *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | menu | kexec PATH [CMDLINE] | restart (save first) | reset
  *   | hold | release */
 static void shell(void)
 {
@@ -269,6 +271,29 @@ static void shell(void)
             fprintf(out, ok ? "OK\n" : "ERR %s\n", strerror(errno));
             if (f >= 0) close(f);
         }
+        else if (!strcmp(cmd, "kexec")) {
+            /* kexec PATH [command line]: loads a trial kernel; the game saves and init boots it instead of resetting. If it hangs, the
+             * watchdog resets into the kernel on the card. */
+            const char *cl = strstr(line, arg) + strlen(arg);
+            while (*cl == ' ') cl++;
+            char cmdline_buf[512];
+            if (!*cl) {
+                int c = open("/proc/cmdline", O_RDONLY);
+                ssize_t n = c >= 0 ? read(c, cmdline_buf, sizeof cmdline_buf - 1) : 0;
+                if (c >= 0) close(c);
+                cmdline_buf[n > 0 ? n : 0] = 0;
+                cmdline_buf[strcspn(cmdline_buf, "\n")] = 0;
+            } else snprintf(cmdline_buf, sizeof cmdline_buf, "%s", cl);
+            int k = open(arg, O_RDONLY | O_CLOEXEC);
+            if (k < 0) fprintf(out, "ERR %s: %s\n", arg, strerror(errno));
+            else if (syscall(SYS_kexec_file_load, k, -1, strlen(cmdline_buf) + 1, cmdline_buf, 0x4 /* KEXEC_FILE_NO_INITRAMFS */))
+                fprintf(out, "ERR kexec_file_load: %s\n", strerror(errno));
+            else {
+                fprintf(out, "OK loaded, cmdline: %s\n", cmdline_buf);
+                if (cart_pid) kill(cart_pid, SIGUSR1);
+            }
+            if (k >= 0) close(k);
+        }
         else if (!strcmp(cmd, "menu")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR2) ? "OK\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "restart")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR1) ? "OK saving and restarting\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }
@@ -283,6 +308,17 @@ static void shell(void)
 static void reset_board(void)
 {
     if (!access("/hold", F_OK)) { say("holding (shell asked): not resetting"); for (;;) pause(); }
+    /* a trial kernel was loaded from the shell: boot it (the watchdog keeps running across, so a hang still ends in a reset) */
+    char loaded = '0';
+    int kl = open("/sys/kernel/kexec_loaded", O_RDONLY);
+    if (kl >= 0) { if (read(kl, &loaded, 1) != 1) loaded = '0'; close(kl); }
+    if (loaded == '1') {
+        say("booting the trial kernel");
+        sync();
+        hwwdt_arm();
+        reboot(LINUX_REBOOT_CMD_KEXEC);
+        say("kexec failed: %s", strerror(errno));
+    }
     say("resetting the board");
     hwwdt_reset_now();
     say("the direct reset did not happen; trying the kernel's");
