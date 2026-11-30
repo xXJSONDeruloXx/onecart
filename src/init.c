@@ -35,6 +35,7 @@ static char logbuf[16384];
 static size_t loglen;
 static int debug;
 static int watchdog_ok;
+static pid_t cart_pid;   /* the frontend, for the shell's restart */
 
 static void say(const char *fmt, ...)
 {
@@ -187,7 +188,7 @@ static void shell_put(int fd, FILE *out, const char *path, size_t size)
 
 /* a command line on the USB serial console (tools/oc.py on the PC): a running OneCart can be inspected, updated and reset without hands
  * or a second system. Started after the game, so it costs no boot time.
- *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | reset | reboot | poweroff
+ *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | restart (save first) | reset
  *   | hold | release */
 static void shell(void)
 {
@@ -259,6 +260,7 @@ static void shell(void)
             fprintf(out, "probe %d\n", ok);
         } else if (!strcmp(cmd, "hold")) { close(open("/hold", O_CREAT | O_WRONLY, 0644)); fprintf(out, "OK holding\n"); }
         else if (!strcmp(cmd, "release")) { unlink("/hold"); fprintf(out, "OK released\n"); }
+        else if (!strcmp(cmd, "restart")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR1) ? "OK saving and restarting\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }
         else if (!strcmp(cmd, "reboot")) { fprintf(out, "OK\n"); sync(); hwwdt_bite(); reboot(RB_AUTOBOOT); }
         else if (!strcmp(cmd, "poweroff")) { fprintf(out, "OK\n"); sync(); hwwdt_bite(); reboot(RB_POWER_OFF); }
@@ -323,7 +325,7 @@ int main(void)
         _exit(0);
     }
     if (mount_card()) give_up("no cartridge card found");
-    save_log("/card");
+    if (debug) save_log("/card");
     if (debug && !watchdog_ok) {
         /* nothing could bring the board back: stay up for the shell rather than risk a hang */
         say("the watchdog does not count: not starting the game, holding for the shell");
@@ -341,15 +343,18 @@ int main(void)
     }
     hwwdt_feed();
     say("watchdog %s (mode %#x cfg %#x)", hwwdt_page ? "fed directly" : "NOT reachable", hwwdt_page ? hwwdt_page[HWWDT_MODE / 4] : 0, hwwdt_page ? hwwdt_page[HWWDT_CFG / 4] : 0);
-    save_log("/card");
+    if (debug) save_log("/card");
     setenv("ONECART_INIT", "1", 1);
     pid_t pid = fork();
     if (pid == 0) {
         execl("/cart", "cart", "/card", (char *)NULL);
         _exit(127);
     }
+    cart_pid = pid;
     /* the maintenance shell, once the game has the CPU it needs to start (debug boots have had it from the start) */
     if (!debug && fork() == 0) { sleep(3); shell(); }
+    /* the boot log goes to the card once the game runs (writing it first cost the boot ~50 ms) */
+    if (!debug && fork() == 0) { sleep(5); save_log("/card"); _exit(0); }
     int status;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;

@@ -7,7 +7,7 @@ import sys
 
 path = sys.argv[1] + "/src/gba/gba.c"
 src = open(path, encoding="utf-8").read()
-marker = "/* onecart: lazy crc */"
+marker = "/* onecart: lazy crc 2 */"
 if marker in src:
     sys.exit(0)
 
@@ -33,8 +33,11 @@ if src.count(anchor) != 1:
     sys.exit("mgba patch: GBALoadROM not found once")
 helper = (
     "#include <pthread.h>\n"
+    "#include <unistd.h>\n"
     "static void* _onecartCrc(void* context) {\n"
     "\tstruct GBA* gba = context;\n"
+    "\t/* after the first frames, so the game's own reads from the card go first */\n"
+    "\tsleep(2);\n"
     "\tgba->romCrc32 = doCrc32(gba->memory.rom, gba->pristineRomSize);\n"
     "\treturn NULL;\n"
     "}\n\n"

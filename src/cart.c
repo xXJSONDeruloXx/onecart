@@ -92,21 +92,38 @@ static void read_ini(void)
 }
 
 /* the user's volume and brightness survive power-offs: written back to the ini in place of the old lines */
+/* the settings the player changes on the handheld, rewritten in place in onecart.ini (comments and other settings stay as they are) */
 static void write_ini_levels(void)
 {
+    struct { const char *key; int value; int done; } kv[] = {
+        { "volume", cfg.volume, 0 }, { "brightness", cfg.brightness, 0 }, { "ff_speed", cfg.ff_speed, 0 }, { "scale_fill", cfg.scale_fill, 0 },
+    };
+    const int nkv = sizeof kv / sizeof kv[0];
     char buf[8192] = "";
+    size_t used = 0;
     FILE *f = fopen(ini, "r");
     if (f) {
         char line[256];
-        while (fgets(line, sizeof line, f))
-            if (strncmp(line, "volume", 6) && strncmp(line, "brightness", 10) && strlen(buf) + strlen(line) < sizeof buf - 64) strcat(buf, line);
+        while (fgets(line, sizeof line, f) && used + 300 < sizeof buf) {
+            int replaced = 0;
+            for (int i = 0; i < nkv && !replaced; i++) {
+                size_t n = strlen(kv[i].key);
+                if (!strncmp(line, kv[i].key, n) && (line[n] == ' ' || line[n] == '=' || line[n] == '\t')) {
+                    used += snprintf(buf + used, sizeof buf - used, "%s = %d\n", kv[i].key, kv[i].value);
+                    kv[i].done = replaced = 1;
+                }
+            }
+            if (!replaced) used += snprintf(buf + used, sizeof buf - used, "%s", line);
+        }
         fclose(f);
     }
+    for (int i = 0; i < nkv; i++)
+        if (!kv[i].done) used += snprintf(buf + used, sizeof buf - used, "%s = %d\n", kv[i].key, kv[i].value);
     char tmp[600];
-    snprintf(tmp, sizeof tmp, "%s.tmp", ini);
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", ini, (int)getpid());
     f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "%svolume = %d\nbrightness = %d\n", buf, cfg.volume, cfg.brightness);
+    fputs(buf, f);
     fflush(f);
     fsync(fileno(f));
     fclose(f);
@@ -307,10 +324,9 @@ static const uint32_t *tube_compose(void)
     return tube_buf;
 }
 
-static void present(void)
+/* a landscape picture onto the panel */
+static void blit(const uint32_t *src)
 {
-    osd_draw();
-    const uint32_t *src = tube_compose();
     uint32_t *dst = fb_mem + (fb_pages == 2 ? fb_page * fb_h * fb_stride : 0);
     /* landscape (lx, ly) lands on the panel at rotated coordinates */
     switch (cfg.rotate) {
@@ -331,6 +347,12 @@ static void present(void)
         ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
         fb_page ^= 1;
     }
+}
+
+static void present(void)
+{
+    osd_draw();
+    blit(tube_compose());
 }
 
 static int shown_once;
@@ -663,7 +685,9 @@ static void screenshot(const char *path)
 #include "hwwdt.h"
 
 static volatile sig_atomic_t stop_requested;
-static void on_signal(int s) { (void)s; stop_requested = 1; }
+/* SIGTERM: save and power off; SIGUSR1: save and start again (the maintenance shell's restart, after an update) */
+static volatile sig_atomic_t restart_requested;
+static void on_signal(int s) { if (s == SIGUSR1) restart_requested = 1; stop_requested = 1; }
 
 static void finish(int how)
 {
@@ -700,6 +724,181 @@ static void finish(int how)
     exit(0);
 }
 
+/* ---------------------------------------------------------------- the menu: a tap on the menu button pauses the game under a small overlay */
+
+#include "font.h"
+
+static char battery_dir[300];
+
+static void battery_find(void)
+{
+    DIR *d = opendir("/sys/class/power_supply");
+    struct dirent *e;
+    if (!d) return;
+    while ((e = readdir(d))) {
+        char p[300], type[32] = "";
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/type", e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        if (fgets(type, sizeof type, f) && !strncmp(type, "Battery", 7))
+            snprintf(battery_dir, sizeof battery_dir, "/sys/class/power_supply/%s", e->d_name);
+        fclose(f);
+    }
+    closedir(d);
+}
+
+/* "BATTERY 85%", with ", CHARGING" or ", FULL" while plugged in */
+static void battery_text(char *out, size_t n)
+{
+    char p[340], cap[16] = "", status[32] = "";
+    if (!battery_dir[0]) battery_find();
+    snprintf(p, sizeof p, "%s/capacity", battery_dir);
+    FILE *f = fopen(p, "r");
+    if (f) { if (!fgets(cap, sizeof cap, f)) cap[0] = 0; fclose(f); }
+    snprintf(p, sizeof p, "%s/status", battery_dir);
+    f = fopen(p, "r");
+    if (f) { if (!fgets(status, sizeof status, f)) status[0] = 0; fclose(f); }
+    cap[strcspn(cap, "\n")] = 0;
+    if (!cap[0]) { snprintf(out, n, "BATTERY ?"); return; }
+    snprintf(out, n, "BATTERY %s%%%s", cap, !strncmp(status, "Charging", 8) ? ", CHARGING" : !strncmp(status, "Full", 4) ? ", FULL" : "");
+}
+
+enum { M_RESUME, M_SAVE, M_LOAD, M_VOLUME, M_BRIGHTNESS, M_FF, M_SCALE, M_RESET, M_POWER, M_COUNT };
+static const int ff_speeds[] = { 2, 3, 4, 6, 8 };
+static uint32_t menu_buf[640 * 480];
+
+static void menu_draw(int sel, const char *note)
+{
+    for (int i = 0; i < lw * lh; i++) menu_buf[i] = (frame_buf[i] >> 2) & 0x3f3f3f;
+    const int x0 = 36;
+    int y = 24;
+    /* the game's name: the ROM's file name without its folder and extension */
+    char name[64];
+    const char *base = strrchr(rom, '/') ? strrchr(rom, '/') + 1 : rom;
+    snprintf(name, sizeof name, "%s", base);
+    char *dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    /* "Metroid Fusion (USA) (Virtual Console)" -> "Metroid Fusion" */
+    char *tag = strstr(name, " (");
+    if (!tag) tag = strstr(name, " [");
+    if (tag && tag != name) *tag = 0;
+    if (strlen(name) > 31) strcpy(name + 28, "...");
+    draw_text(menu_buf, lw, lh, x0, y, 3, 0xffffff, name);
+    y += 34;
+    char info[96], bat[48];
+    battery_text(bat, sizeof bat);
+    int played = shown_once ? (int)(now() - first_frame_at) : 0;
+    snprintf(info, sizeof info, "%s   PLAYED %d:%02d", bat, played / 60, played % 60);
+    draw_text(menu_buf, lw, lh, x0, y, 2, 0xa0a0b0, info);
+    y += 34;
+    for (int i = 0; i < M_COUNT; i++) {
+        char row[64];
+        switch (i) {
+        case M_RESUME: snprintf(row, sizeof row, "RESUME"); break;
+        case M_SAVE: snprintf(row, sizeof row, "SAVE TO SLOT"); break;
+        case M_LOAD: snprintf(row, sizeof row, "LOAD SLOT"); break;
+        case M_VOLUME: snprintf(row, sizeof row, "VOLUME        < %2d >", cfg.volume); break;
+        case M_BRIGHTNESS: snprintf(row, sizeof row, "BRIGHTNESS    < %2d >", cfg.brightness); break;
+        case M_FF: snprintf(row, sizeof row, "FAST-FORWARD  < %dX >", cfg.ff_speed); break;
+        case M_SCALE: snprintf(row, sizeof row, "PICTURE       < %s >", cfg.scale_fill ? "FILL" : "SHARP"); break;
+        case M_RESET: snprintf(row, sizeof row, "RESET GAME"); break;
+        case M_POWER: snprintf(row, sizeof row, "SAVE AND POWER OFF"); break;
+        }
+        if (i == sel) draw_text(menu_buf, lw, lh, x0 - 4, y, 3, 0xffd040, ">");
+        draw_text(menu_buf, lw, lh, x0 + 20, y, 3, i == sel ? 0xffd040 : 0xe0e0e8, row);
+        y += 33;
+    }
+    y += 4;
+    draw_text(menu_buf, lw, lh, x0, y, 2, note && note[0] ? 0x80e080 : 0x808090,
+              note && note[0] ? note : "A: CHOOSE   LEFT/RIGHT: CHANGE   B: BACK");
+    blit(menu_buf);
+}
+
+/* runs until the player leaves the menu; returns 1 when they chose to power off */
+static int menu(void)
+{
+    int sel = 0, confirm_reset = 0;
+    char note[64] = "";
+    char slot[600];
+    snprintf(slot, sizeof slot, "%s.1", state);
+    menu_draw(sel, note);
+    double drawn = now();
+    for (;;) {
+        hwwdt_feed();
+        if (stop_requested) return 0;
+        struct pollfd pf[MAX_DEV];
+        for (int d = 0; d < in_n; d++) pf[d] = (struct pollfd){ in_fd[d], POLLIN, 0 };
+        poll(pf, in_n, 250);
+        int changed = 0, settings = 0;
+        for (int d = 0; d < in_n; d++) {
+            struct input_event ev[32];
+            ssize_t r;
+            while ((r = read(in_fd[d], ev, sizeof ev)) > 0)
+                for (size_t k = 0; k < (size_t)r / sizeof ev[0]; k++) {
+                    if (ev[k].type != EV_KEY || ev[k].code > KEY_MAX) continue;
+                    int code = ev[k].code;
+                    held[code] = ev[k].value != 0;
+                    if (ev[k].value != 1) continue;
+                    changed = 1;
+                    if (code != BTN_EAST || sel != M_RESET) confirm_reset = 0;
+                    note[0] = 0;
+                    int step = code == BTN_DPAD_RIGHT || code == KEY_VOLUMEUP ? 1 : code == BTN_DPAD_LEFT || code == KEY_VOLUMEDOWN ? -1 : 0;
+                    if (code == KEY_POWER) return 1;
+                    if (code == BTN_SOUTH || code == BTN_MODE) return 0;
+                    if (code == BTN_DPAD_UP) sel = (sel + M_COUNT - 1) % M_COUNT;
+                    if (code == BTN_DPAD_DOWN) sel = (sel + 1) % M_COUNT;
+                    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
+                        cfg.volume = cfg.volume + step < 0 ? 0 : cfg.volume + step > 20 ? 20 : cfg.volume + step;
+                        settings = 1;
+                    } else if (step) {
+                        switch (sel) {
+                        case M_VOLUME: cfg.volume = cfg.volume + step < 0 ? 0 : cfg.volume + step > 20 ? 20 : cfg.volume + step; settings = 1; break;
+                        case M_BRIGHTNESS:
+                            cfg.brightness = cfg.brightness + step < 1 ? 1 : cfg.brightness + step > 20 ? 20 : cfg.brightness + step;
+                            backlight_apply();
+                            settings = 1;
+                            break;
+                        case M_FF: {
+                            int i = 0, n = sizeof ff_speeds / sizeof ff_speeds[0];
+                            while (i < n - 1 && ff_speeds[i] < cfg.ff_speed) i++;
+                            i = i + step < 0 ? 0 : i + step >= n ? n - 1 : i + step;
+                            cfg.ff_speed = ff_speeds[i];
+                            settings = 1;
+                            break;
+                        }
+                        case M_SCALE: cfg.scale_fill = !cfg.scale_fill; settings = 1; break;
+                        }
+                    }
+                    if (code == BTN_EAST) {
+                        switch (sel) {
+                        case M_RESUME: return 0;
+                        case M_SAVE:
+                            if (!save_state(slot)) { osd.kind = OSD_SAVED; osd.until = now() + 1; return 0; }
+                            snprintf(note, sizeof note, "COULD NOT SAVE");
+                            break;
+                        case M_LOAD:
+                            if (access(slot, F_OK)) { snprintf(note, sizeof note, "NOTHING SAVED IN THE SLOT YET"); break; }
+                            if (!load_state(slot)) { osd.kind = OSD_LOADED; osd.until = now() + 1; return 0; }
+                            snprintf(note, sizeof note, "COULD NOT LOAD THE SLOT");
+                            break;
+                        case M_RESET:
+                            if (!confirm_reset) { confirm_reset = 1; snprintf(note, sizeof note, "PRESS A AGAIN TO RESET THE GAME"); break; }
+                            retro_reset();
+                            logm("game reset from the menu");
+                            osd.kind = OSD_RESET; osd.until = now() + 1;
+                            return 0;
+                        case M_POWER: return 1;
+                        case M_SCALE: cfg.scale_fill = !cfg.scale_fill; settings = 1; break;
+                        }
+                    }
+                }
+        }
+        if (settings && fork() == 0) { write_ini_levels(); _exit(0); }
+        /* redrawn on input, and every few seconds for the battery and play time */
+        if (changed || now() - drawn > 5) { menu_draw(sel, note); drawn = now(); }
+    }
+}
+
 /* ---------------------------------------------------------------- main loop */
 
 int main(int argc, char **argv)
@@ -715,6 +914,7 @@ int main(int argc, char **argv)
     hwwdt_feed();
     read_ini();
     signal(SIGTERM, on_signal);
+    signal(SIGUSR1, on_signal);
     signal(SIGCHLD, SIG_IGN);  /* background card writes reap themselves */
     signal(SIGINT, on_signal);
     if (find_rom()) { logm("no ROM in %s", card); return 1; }
@@ -770,7 +970,8 @@ int main(int argc, char **argv)
     uint8_t *sram_copy = sram_n ? malloc(sram_n) : NULL;
     if (sram_copy) memcpy(sram_copy, sram, sram_n);
     int rewinding = 0, ff_toggle = 0, power_down_pressed = 0;
-    double reset_since = 0;
+    double reset_since = 0, menu_down_at = 0;
+    int menu_chord = 0, open_menu = 0;
     double levels_changed = 0;  /* volume or brightness changed: written to onecart.ini once the buttons settle */
 
     int devices_ready = 0;
@@ -792,6 +993,11 @@ int main(int argc, char **argv)
                     int code = ev[k].code, down = ev[k].value != 0, press = ev[k].value == 1;
                     held[code] = down;
                     if (code == KEY_POWER && press) power_down_pressed = 1;
+                    /* the menu button on its own (pressed and let go with nothing else) opens the menu; with another button it is a chord */
+                    if (code == BTN_MODE) {
+                        if (press) { menu_down_at = now(); menu_chord = 0; }
+                        else if (!down && !menu_chord && now() - menu_down_at < 0.6) open_menu = 1;
+                    } else if (press && held[BTN_MODE]) menu_chord = 1;
                     if (!press) continue;
                     if ((code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) && held[BTN_MODE]) {
                         cfg.brightness += code == KEY_VOLUMEUP ? 1 : -1;
@@ -820,7 +1026,18 @@ int main(int argc, char **argv)
                     }
                 }
         }
+        if (headless && (int)frame_no >= headless && getenv("ONECART_MENU_SHOT")) {
+            menu_draw(M_BRIGHTNESS, "");
+            memcpy(frame_buf, menu_buf, sizeof frame_buf);
+            screenshot(getenv("ONECART_MENU_SHOT"));
+        }
         if (power_down_pressed || (headless && (int)frame_no >= headless)) finish(RB_POWER_OFF);
+        if (open_menu) {
+            open_menu = 0;
+            if (menu()) finish(RB_POWER_OFF);
+            ff_toggle = 0;
+            present();
+        }
 
         /* Menu+X held for a second: reset the game (the state on the card stays until the next save) */
         if (held[BTN_MODE] && held[BTN_NORTH]) {
@@ -875,6 +1092,6 @@ int main(int argc, char **argv)
             finish(RB_AUTOBOOT);
         }
     }
-    finish(RB_POWER_OFF);
+    finish(restart_requested ? RB_AUTOBOOT : RB_POWER_OFF);
     return 0;
 }

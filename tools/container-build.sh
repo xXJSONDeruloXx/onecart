@@ -8,15 +8,15 @@ TINYALSA_TAG=1.1.1
 CC=aarch64-linux-gnu-gcc
 step() { echo "== $(date +%H:%M:%S) $*"; }
 
-if ! command -v cmake >/dev/null || ! command -v bison >/dev/null || ! command -v fdtput >/dev/null; then
+if ! command -v cmake >/dev/null || ! command -v bison >/dev/null || ! command -v fdtput >/dev/null || ! command -v lz4 >/dev/null; then
   apt-get update -qq
   apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu make cmake git python3 ca-certificates curl mtools dosfstools fdisk \
-    bc bison flex libssl-dev libelf-dev rsync xz-utils cpio kmod patch device-tree-compiler >/dev/null
+    bc bison flex libssl-dev libelf-dev rsync xz-utils cpio kmod patch device-tree-compiler lz4 >/dev/null
 fi
 cd /build
 [ -d mgba ] || git clone -q https://github.com/libretro/mgba.git mgba
 [ -d tinyalsa ] || git clone -q --branch $TINYALSA_TAG --depth 1 https://github.com/tinyalsa/tinyalsa.git tinyalsa
-git -C mgba checkout -q "$MGBA_COMMIT"
+git -C mgba reset -q --hard && git -C mgba checkout -q "$MGBA_COMMIT"
 python3 /w/tools/patch-mgba.py mgba
 echo "mgba $(git -C mgba rev-parse --short HEAD)" > /w/out/versions.txt
 
@@ -45,17 +45,25 @@ step "card image"
 rm -rf /build/img && mkdir -p /build/img/boot /build/img/extlinux
 cp /w/out/kernel/Image /build/img/boot/Image
 cp /w/out/kernel/rg28xx.dtb /build/img/boot/rg28xx.dtb
+# half the bytes to read from the card; U-Boot decompresses it in a few tens of milliseconds. If it cannot, it boots the plain Image.
+lz4 -9 -f -q /w/out/kernel/Image /w/out/kernel/Image.lz4
+cp /w/out/kernel/Image.lz4 /build/img/boot/Image.lz4
 APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5 clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
 # a debug build shows the kernel on the panel and on the USB serial console, and reboots (to muOS) on failure
 [ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
 cat > /build/img/extlinux/extlinux.conf <<EOF
 TIMEOUT 0
-DEFAULT onecart
+DEFAULT fast
+LABEL fast
+  LINUX /boot/Image.lz4
+  FDT /boot/rg28xx.dtb
+  APPEND $APPEND
 LABEL onecart
   LINUX /boot/Image
   FDT /boot/rg28xx.dtb
   APPEND $APPEND
 EOF
+cp /build/img/extlinux/extlinux.conf /w/out/extlinux.conf
 cp /w/card/* /build/img/ 2>/dev/null || true
 [ -n "${DEBUG_SECONDS:-}" ] && sed -i "s/^debug_seconds = .*/debug_seconds = $DEBUG_SECONDS/" /build/img/onecart.ini
 [ -f /w/out/rom.gba ] && cp /w/out/rom.gba "/build/img/${ROM_NAME:-game.gba}"
