@@ -21,7 +21,7 @@ while not has() and time.time() - t < 90: time.sleep(0.2)
   sleep 5
 }
 oc put out/kernel/Image /card/boot/Image.trial | tr -d '\r' | grep -E "^(OK|ERR)"
-cmdline=$(grep -m1 APPEND out/extlinux.conf | sed 's/^ *APPEND //')
+cmdline=$(grep -m1 APPEND out/extlinux.conf | sed "s/^ *APPEND //; s/ onecart.boot=[a-z]*//")
 [ -n "${INITCALLS:-}" ] && cmdline="$cmdline initcall_debug log_buf_len=1M"
 cmdline="$cmdline ${EXTRA:-} onecart.trial"
 oc cmd "kexec /card/boot/Image.trial $cmdline" | tr -d '\r' | head -1

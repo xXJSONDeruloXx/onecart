@@ -57,11 +57,11 @@ DEFAULT fast
 LABEL fast
   LINUX /boot/Image.lz4
   FDT /boot/rg28xx.dtb
-  APPEND $APPEND
+  APPEND $APPEND onecart.boot=lz4
 LABEL onecart
   LINUX /boot/Image
   FDT /boot/rg28xx.dtb
-  APPEND $APPEND
+  APPEND $APPEND onecart.boot=plain
 EOF
 cp /build/img/extlinux/extlinux.conf /w/out/extlinux.conf
 cp /w/card/* /build/img/ 2>/dev/null || true
