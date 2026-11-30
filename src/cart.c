@@ -214,9 +214,31 @@ static int fb_w, fb_h, fb_stride, fb_pages, fb_page;
  * is drawn. The flip waits for the panel's vblank, so it runs on its own thread and the game loop keeps its pace from the sound. */
 static pthread_mutex_t flip_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t flip_cond = PTHREAD_COND_INITIALIZER;
-static int page_shown, page_flipping = -1, page_next = -1;
-static unsigned flips, flips_skipped;
+static pthread_cond_t shown_cond = PTHREAD_COND_INITIALIZER;
+static int page_shown, page_flipping = -1, page_next = -1, page_sent = -1;
+static unsigned flips, flips_skipped, flips_refused;
 static double flip_ms;   /* time the flips spent waiting for the panel */
+/* The panel's refresh period, measured from the flips themselves: each comes back at a vblank, so the time between two is a whole number
+ * of refreshes. (A second thread waiting for vblanks, or opening the display's DRM device, disturbs the flips: they share its locks.) */
+static double refresh_s = 1 / 60.0;
+static int refresh_known;
+static void refresh_count(double t)
+{
+    static double last, span;
+    static long vblanks;
+    double gap = t - last;
+    last = t;
+    long k = lround(gap / refresh_s);
+    if (k < 1 || k > 4 || fabs(gap - k * refresh_s) > refresh_s * 0.25) return;
+    span += gap;
+    vblanks += k;
+    /* the last few thousand refreshes count: a clock that drifts with temperature is followed */
+    if (vblanks > 6000) { span /= 2; vblanks /= 2; }
+    if (vblanks >= 300) {
+        refresh_s = span / vblanks;
+        __atomic_store_n(&refresh_known, 1, __ATOMIC_RELEASE);
+    }
+}
 
 static void *flipper(void *arg)
 {
@@ -228,14 +250,30 @@ static void *flipper(void *arg)
         page_next = -1;
         pthread_mutex_unlock(&flip_lock);
         v.yoffset = page_flipping * fb_h;
+        double t0 = now();
+        int refused = ioctl(fb_fd, FBIOPAN_DISPLAY, &v);
+        if (refused) {
+            /* The kernel flips by the difference from the offset it last set, and a display probe (a hotplug check) puts the panel back
+             * at offset 0 without changing that offset: from then on every flip lands one page off and every other one outside the
+             * buffer. Setting the screen again (offset 0) brings both back in line. */
+            int err = errno;
+            struct fb_var_screeninfo r = v;
+            r.yoffset = 0;
+            r.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+            int fixed = !ioctl(fb_fd, FBIOPUT_VSCREENINFO, &r) && !ioctl(fb_fd, FBIOPAN_DISPLAY, &v);
+            static unsigned resyncs;
+            if (resyncs++ < 5) logm("flip refused (%s): screen offset %s", strerror(err), fixed ? "set again" : "could not be set again");
+            refused = !fixed;
+        }
         double t = now();
-        ioctl(fb_fd, FBIOPAN_DISPLAY, &v);
-        t = now() - t;
+        if (refused) flips_refused++;
+        else refresh_count(t);
         pthread_mutex_lock(&flip_lock);
-        flip_ms += t * 1000;
+        flip_ms += (t - t0) * 1000;
         page_shown = page_flipping;
         page_flipping = -1;
         flips++;
+        pthread_cond_broadcast(&shown_cond);
         pthread_mutex_unlock(&flip_lock);
     }
     return NULL;
@@ -263,9 +301,28 @@ static void page_done(void)
 {
     if (fb_pages < 3) return;
     pthread_mutex_lock(&flip_lock);
-    page_next = fb_page;
+    page_next = page_sent = fb_page;
     pthread_cond_signal(&flip_cond);
     pthread_mutex_unlock(&flip_lock);
+}
+
+/* the game's pace when the panel sets it: back once the last frame sent is on the panel (one refresh after it was drawn, so input is read
+ * right after a vblank). Returns 0 when nothing paced it (no flips, or a flip that never came). */
+static int wait_shown(void)
+{
+    if (fb_pages < 3) return 0;
+    pthread_mutex_lock(&flip_lock);
+    int sent = page_sent;
+    page_sent = -1;
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_nsec += 50 * 1000000;
+    if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+    int ok = sent >= 0;
+    while (ok && (page_next == sent || page_flipping == sent))
+        if (pthread_cond_timedwait(&shown_cond, &flip_lock, &dl)) ok = 0;
+    pthread_mutex_unlock(&flip_lock);
+    return ok;
 }
 static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 
@@ -516,7 +573,8 @@ static unsigned underruns;   /* audio gaps, logged with the frame times every ha
 
 static int audio_open(void)
 {
-    struct pcm_config c = { .channels = 2, .rate = 48000, .period_size = 512, .period_count = 3, .format = PCM_FORMAT_S16_LE };
+    struct pcm_config c = { .channels = 2, .rate = 48000, .period_size = 512, .period_count = 4, .format = PCM_FORMAT_S16_LE,
+                              .start_threshold = 1024 };  /* (tinyalsa's default, a full buffer, is never reached when the panel paces) */
     struct pcm *p = pcm_open(0, 0, PCM_OUT, &c);
     if (!p || !pcm_is_ready(p)) { logm("pcm: %s", p ? pcm_get_error(p) : "open failed"); return -1; }
     out_rate = c.rate;
@@ -524,11 +582,35 @@ static int audio_open(void)
     return 0;
 }
 
+/* When the panel paces the game (vsync_paced), the game runs at the panel's rate, not its own (59.73 fps): the sound is resampled by the
+ * same small ratio, nudged by up to half a percent (inaudible) to keep the card's buffer half full, so writing it never blocks. */
+static int vsync_paced;
+static double game_fps = 59.7275;
+static double rate_adjust = 1;   /* logged with the stats */
+
 static int16_t abuf[8192 * 2];
 static size_t audio_batch_cb(const int16_t *data, size_t frames)
 {
     if (!pcm || fast_forward) return frames;
+    unsigned int avail = 0;
+    struct timespec ts;
+    /* (after an underrun the stream is stopped and has no position) */
+    int have_pos = !pcm_get_htimestamp(pcm, &avail, &ts);
     double step = core_rate / out_rate;
+    if (vsync_paced) {
+        double adj = 1 / (game_fps * refresh_s);
+        if (have_pos) {
+            /* aim, just before each write, for room for this frame's sound plus a quarter buffer, and the rest queued: ~20 ms in hand
+             * for a slow frame */
+            double size = pcm_get_buffer_size(pcm), target = size * 0.75 - out_rate * refresh_s;
+            double err = (size - avail - target) / (size / 2);
+            if (err > 1) err = 1;
+            if (err < -1) err = -1;
+            adj *= 1 + 0.005 * err;
+        }
+        rate_adjust = adj;
+        step *= adj;
+    }
     static double pos;
     size_t n = 0;
     int gain = cfg.volume * cfg.volume;  /* 0..400, a rough loudness curve */
@@ -547,11 +629,8 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames)
     pos -= frames;
     if (n) {
         /* the card's buffer ran dry since the last write: an audible gap */
-        unsigned int avail = 0;
-        struct timespec ts;
-        /* (after an underrun the stream is stopped and has no position) */
         static int started;
-        if (pcm_get_htimestamp(pcm, &avail, &ts) ? started : avail >= pcm_get_buffer_size(pcm)) underruns++;
+        if (!have_pos ? started : avail >= pcm_get_buffer_size(pcm)) underruns++;
         started = 1;
         double w0 = now();
         pcm_writei(pcm, abuf, n);  /* blocks while the card's buffer is full: this paces emulation */
@@ -1143,6 +1222,7 @@ int main(int argc, char **argv)
     struct retro_system_av_info av;
     retro_get_system_av_info(&av);
     core_rate = av.timing.sample_rate;
+    if (av.timing.fps > 1) game_fps = av.timing.fps;
     logm("core loaded: %ux%u at %.2f fps, audio %.0f Hz", av.geometry.base_width, av.geometry.base_height, av.timing.fps, core_rate);
     hwwdt_feed();
     load_sram();
@@ -1263,12 +1343,18 @@ int main(int argc, char **argv)
             if (fast_forward) { osd.kind = OSD_FF; if (osd.until < now() + 0.1) osd.until = now() + 0.1; }
         }
 
-        /* until the sound card is ready (it paces the game once it is), the clock does */
-        if (!__atomic_load_n(&pcm, __ATOMIC_ACQUIRE) && !headless && !fast_forward) {
+        /* The panel paces the game once its refresh is measured and near the game's own rate (as RetroArch's vsync with audio rate
+         * control): one frame each refresh, so none is shown twice. Otherwise the sound card paces it (writing blocks while its buffer is
+         * full), and until the card is ready, the clock does. */
+        int paced = 0;
+        vsync_paced = !headless && !fast_forward && !rewinding && fb_pages == 3 && __atomic_load_n(&refresh_known, __ATOMIC_ACQUIRE) &&
+                      fabs(1 / (refresh_s * game_fps) - 1) < 0.02;
+        if (vsync_paced) paced = wait_shown();
+        if (!paced && !headless && !fast_forward && (vsync_paced || !__atomic_load_n(&pcm, __ATOMIC_ACQUIRE))) {
             static double next_frame;
             double tn = now();
             if (next_frame < tn - 0.1) next_frame = tn;
-            next_frame += 1 / 59.7275;
+            next_frame += vsync_paced ? refresh_s : 1 / game_fps;
             if (next_frame > tn) usleep((useconds_t)((next_frame - tn) * 1e6));
         }
         double t = now();
@@ -1282,9 +1368,10 @@ int main(int argc, char **argv)
         if (t - stats_at > 30) {
             double span = (t - stats_at) * 1000;
             logm("stats: %u audio gaps, slowest frame %.1f ms, %.1f fps, drawing %.1f ms a frame, waiting for sound %.0f%% of the time, "
-                 "%u flips (%.1f ms each to vblank, %u frames dropped for a newer one)", underruns, worst_ms, frames_seen * 1000 / span, present_ms / frames_seen,
-                 100 * audio_wait_ms / span, flips, flips ? flip_ms / flips : 0, flips_skipped);
-            underruns = 0; worst_ms = 0; stats_at = t; frames_seen = 0; present_ms = 0; audio_wait_ms = 0; flips = 0; flips_skipped = 0; flip_ms = 0;
+                 "%u flips (%.1f ms each to vblank, %u frames dropped for a newer one, %u refused), %s, panel %.3f Hz, sound x%.4f", underruns, worst_ms,
+                 frames_seen * 1000 / span, present_ms / frames_seen, 100 * audio_wait_ms / span, flips, flips ? flip_ms / flips : 0, flips_skipped, flips_refused,
+                 vsync_paced ? "paced by the panel" : "paced by the sound", 1 / refresh_s, rate_adjust);
+            underruns = 0; worst_ms = 0; stats_at = t; frames_seen = 0; present_ms = 0; audio_wait_ms = 0; flips = 0; flips_skipped = 0; flip_ms = 0; flips_refused = 0;
         }
         /* buttons whose driver came up after the game started */
         if (frame_no % 60 == 0 && in_n < MAX_DEV) input_open();
