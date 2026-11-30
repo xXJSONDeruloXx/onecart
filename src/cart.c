@@ -23,6 +23,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/reboot.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -132,7 +133,7 @@ static void *slurp(const char *path, size_t *size)
 static int store(const char *path, const void *data, size_t size)
 {
     char tmp[600];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return -1;
     const char *p = data;
@@ -205,6 +206,7 @@ static int fb_open(void)
     fb_pages = vinfo.yres_virtual >= vinfo.yres * 2 ? 2 : 1;
     fb_mem = mmap(NULL, finfo.line_length * vinfo.yres_virtual, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
     if (fb_mem == MAP_FAILED) return -1;
+    memset(fb_mem, 0, finfo.line_length * vinfo.yres_virtual);
     logm("fb %dx%d bpp %d stride %d pages %d", fb_w, fb_h, vinfo.bits_per_pixel, fb_stride, fb_pages);
     return 0;
 }
@@ -263,9 +265,9 @@ static void osd_draw(void)
     }
 }
 
-/* picture tube on and off: 1 is the whole picture, 0 a dark screen. Between them the picture squeezes to a bright line, the line to a dot,
- * the dot fades: power-off runs it down, the first frames after power-on run it up. */
-static double tube = 0;
+/* picture tube switching off at power-off: 1 is the whole picture, 0 a dark screen. Between them the picture squeezes to a bright line, the line to a dot,
+ * the dot fades. */
+static double tube = 1;
 static uint32_t tube_buf[640 * 480];
 
 static inline uint32_t brighten(uint32_t c, int boost)
@@ -683,6 +685,9 @@ static void finish(int how)
     tube = 0;
     present();
     if (pcm) { pcm_close(pcm); pcm = NULL; }
+    /* background writes still running would otherwise land after these, with older data */
+    while (wait(NULL) > 0 || errno == EINTR)
+        ;
     if (have_state) logm("state -> %s: %s", state, store(state, snap, n) ? "FAILED" : "ok");
     if (sram_snap) store(sav, sram_snap, sram_n);
     write_ini_levels();
@@ -710,13 +715,17 @@ int main(int argc, char **argv)
     hwwdt_feed();
     read_ini();
     signal(SIGTERM, on_signal);
+    signal(SIGCHLD, SIG_IGN);  /* background card writes reap themselves */
     signal(SIGINT, on_signal);
     if (find_rom()) { logm("no ROM in %s", card); return 1; }
     logm("rom %s", rom);
 
     backlight_find();
     backlight_apply();
-    if (fb_open()) { logm("no framebuffer"); return 1; }
+    /* ONECART_HEADLESS=n: n frames without panel, sound or buttons, then the power-off path (tests on the build machine, under qemu) */
+    int headless = getenv("ONECART_HEADLESS") ? atoi(getenv("ONECART_HEADLESS")) : 0;
+    if (headless) { fb_w = 480; fb_h = 640; fb_stride = 480; fb_pages = 1; fb_mem = calloc(480 * 640, 4); }
+    else if (fb_open()) { logm("no framebuffer"); return 1; }
     int landscape = cfg.rotate == 90 || cfg.rotate == 270;
     lw = landscape ? fb_h : fb_w;
     lh = landscape ? fb_w : fb_h;
@@ -731,10 +740,15 @@ int main(int argc, char **argv)
     retro_set_input_state(input_state_cb);
     retro_init();
 
-    size_t rom_size;
-    void *rom_data = slurp(rom, &rom_size);
-    struct retro_game_info gi = { rom, rom_data, rom_size, NULL };
-    if (!rom_data || !retro_load_game(&gi)) { logm("the core refused the ROM"); return 1; }
+    /* by path first: the core maps the file, so only the parts the game touches are read from the card */
+    struct retro_game_info gi = { rom, NULL, 0, NULL };
+    if (!retro_load_game(&gi)) {
+        size_t rom_size;
+        void *rom_data = slurp(rom, &rom_size);
+        struct retro_game_info gd = { rom, rom_data, rom_size, NULL };
+        if (!rom_data || !retro_load_game(&gd)) { logm("the core refused the ROM"); return 1; }
+        logm("ROM read whole (the core could not map it)");
+    }
     struct retro_system_av_info av;
     retro_get_system_av_info(&av);
     core_rate = av.timing.sample_rate;
@@ -749,9 +763,6 @@ int main(int argc, char **argv)
     logm("%s", resumed ? "resumed" : skip_state ? "Select held: started without the state" : "fresh start");
 
     hwwdt_feed();
-    mixer_setup();
-    audio_open();
-    rewind_init();
 
     double last_autosave = now(), last_sram = now();
     uint8_t *sram = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -760,11 +771,17 @@ int main(int argc, char **argv)
     if (sram_copy) memcpy(sram_copy, sram, sram_n);
     int rewinding = 0, ff_toggle = 0, power_down_pressed = 0;
     double reset_since = 0;
+    double levels_changed = 0;  /* volume or brightness changed: written to onecart.ini once the buttons settle */
 
+    int devices_ready = 0;
     while (!stop_requested) {
+        /* sound (the codec takes a while to power up) and the rewind buffer only once the first frame is on the panel */
+        if (shown_once && !devices_ready) {
+            devices_ready = 1;
+            if (!headless) { mixer_setup(); audio_open(); }
+            rewind_init();
+        }
         hwwdt_feed();
-        /* the tube warms up over the first frames (sound fades in with it) */
-        if (tube < 1) { tube = shown_once ? (now() - first_frame_at) / 0.4 : 0; if (tube > 1) tube = 1; }
         /* input: events update the held table; chords with the menu button act here */
         for (int d = 0; d < in_n; d++) {
             struct input_event ev[32];
@@ -780,11 +797,11 @@ int main(int argc, char **argv)
                         cfg.brightness += code == KEY_VOLUMEUP ? 1 : -1;
                         cfg.brightness = cfg.brightness < 1 ? 1 : cfg.brightness > 20 ? 20 : cfg.brightness;
                         backlight_apply();
-                        osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2;
+                        osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2; levels_changed = now();
                     } else if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
                         cfg.volume += code == KEY_VOLUMEUP ? 1 : -1;
                         cfg.volume = cfg.volume < 0 ? 0 : cfg.volume > 20 ? 20 : cfg.volume;
-                        osd.kind = OSD_VOLUME; osd.value = cfg.volume; osd.until = now() + 1.2;
+                        osd.kind = OSD_VOLUME; osd.value = cfg.volume; osd.until = now() + 1.2; levels_changed = now();
                     }
                     if (held[BTN_MODE]) {
                         switch (code) {
@@ -792,7 +809,7 @@ int main(int argc, char **argv)
                             cfg.brightness += code == BTN_DPAD_UP ? 1 : -1;
                             cfg.brightness = cfg.brightness < 1 ? 1 : cfg.brightness > 20 ? 20 : cfg.brightness;
                             backlight_apply();
-                            osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2;
+                            osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2; levels_changed = now();
                             break;
                         case BTN_TR: ff_toggle = !ff_toggle; osd.kind = OSD_FF; osd.until = now() + (ff_toggle ? 1.0 : 0.3); break;
                         case BTN_EAST: turbo_a = !turbo_a; osd.kind = OSD_TURBO; osd.until = now() + 0.8; break;
@@ -803,7 +820,7 @@ int main(int argc, char **argv)
                     }
                 }
         }
-        if (power_down_pressed) finish(RB_POWER_OFF);
+        if (power_down_pressed || (headless && (int)frame_no >= headless)) finish(RB_POWER_OFF);
 
         /* Menu+X held for a second: reset the game (the state on the card stays until the next save) */
         if (held[BTN_MODE] && held[BTN_NORTH]) {
@@ -840,9 +857,17 @@ int main(int argc, char **argv)
         /* battery save written when the game changed it (checked every few seconds) */
         if (sram_copy && t - last_sram > 3) {
             last_sram = t;
-            if (memcmp(sram_copy, sram, sram_n)) { memcpy(sram_copy, sram, sram_n); save_sram(); logm("battery save written"); }
+            if (memcmp(sram_copy, sram, sram_n)) { memcpy(sram_copy, sram, sram_n); if (fork() == 0) { save_sram(); _exit(0); } logm("battery save written"); }
         }
-        if (cfg.autosave_minutes > 0 && t - last_autosave > cfg.autosave_minutes * 60) { last_autosave = t; save_state(state); }
+        /* card writes during play happen in a forked copy, so the game never waits on the card (no audio hiccups) */
+        if (cfg.autosave_minutes > 0 && t - last_autosave > cfg.autosave_minutes * 60) {
+            last_autosave = t;
+            if (fork() == 0) { save_state(state); _exit(0); }
+        }
+        if (levels_changed && t - levels_changed > 2) {
+            levels_changed = 0;
+            if (fork() == 0) { write_ini_levels(); _exit(0); }
+        }
         if (cfg.debug_seconds > 0 && t - first_frame_at > cfg.debug_seconds && shown_once) {
             char p[600];
             snprintf(p, sizeof p, "%s/onecart-screen.ppm", card);

@@ -90,5 +90,7 @@ step "build"
 DTC_FLAGS=-@ make "${M[@]}" -j"$(nproc)" Image allwinner/sun50i-h700-anbernic-rg28xx.dtb >/tmp/kbuild.log 2>&1 || { tail -40 /tmp/kbuild.log; exit 1; }
 cp arch/arm64/boot/Image /w/out/kernel/Image
 cp arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dtb /w/out/kernel/rg28xx.dtb
+# the Wi-Fi slot is never used and its probe holds up init by ~150 ms
+fdtput -t s /w/out/kernel/rg28xx.dtb /soc/mmc@4021000 status disabled
 cp .config /w/out/kernel/config
 ls -l /w/out/kernel/

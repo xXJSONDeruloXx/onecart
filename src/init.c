@@ -27,10 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <linux/fb.h>
 #include <sys/ioctl.h>
 
-#include "art.h"
 #include "hwwdt.h"
 
 static char logbuf[16384];
@@ -128,24 +126,6 @@ static void list_block(void)
     say("block devices: %s", names);
 }
 
-/* the cartridge picture until the game's first frame (the panel's rotation is the default one; the frontend applies onecart.ini's) */
-static int show_cartridge(void)
-{
-    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
-    if (fd < 0) return -1;
-    struct fb_var_screeninfo v;
-    struct fb_fix_screeninfo f;
-    if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &f) || v.bits_per_pixel != 32) { close(fd); return -1; }
-    size_t size = (size_t)f.line_length * v.yres_virtual;
-    uint32_t *fb = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (fb == MAP_FAILED) return -1;
-    memset(fb, 0, size);
-    draw_cartridge(fb, v.xres, v.yres, f.line_length / 4, 270);
-    munmap(fb, size);
-    return 0;
-}
-
 static void reset_board(void);
 
 static void give_up(const char *why)
@@ -169,15 +149,53 @@ static void give_up(const char *why)
     reboot(RB_POWER_OFF);
 }
 
-/* debug only: a command line on the USB serial console (tools/oc.py on the PC), so a running OneCart can be inspected and reset without hands.
- *   r ADDR [N] | w ADDR VAL | dmesg | cat PATH | ls PATH | probe | reset | reboot | poweroff | hold | release */
+/* exactly n bytes from the console (an upload), with a few seconds' patience per chunk */
+static int read_exact(int fd, char *buf, size_t n)
+{
+    size_t got = 0;
+    while (got < n) {
+        struct pollfd pf = { fd, POLLIN, 0 };
+        if (poll(&pf, 1, 5000) <= 0) return -1;
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r <= 0) return -1;
+        got += r;
+    }
+    return 0;
+}
+
+/* put PATH SIZE, then SIZE raw bytes: written next to PATH, flushed, then renamed over it (a cut transfer leaves the old file) */
+static void shell_put(int fd, FILE *out, const char *path, size_t size)
+{
+    char tmp[600];
+    snprintf(tmp, sizeof tmp, "%s.upload", path);
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    static char buf[1 << 16];
+    size_t left = size;
+    uint32_t sum = 0;
+    int bad = f < 0;
+    while (left) {
+        size_t n = left < sizeof buf ? left : sizeof buf;
+        if (read_exact(fd, buf, n)) { fprintf(out, "ERR transfer stopped with %zu bytes to go\n", left); if (f >= 0) { close(f); unlink(tmp); } return; }
+        for (size_t i = 0; i < n; i++) sum = sum * 31 + (uint8_t)buf[i];
+        if (!bad && write(f, buf, n) != (ssize_t)n) bad = 1;
+        left -= n;
+    }
+    if (bad || fsync(f) || close(f) || rename(tmp, path)) { fprintf(out, "ERR writing %s: %s\n", path, strerror(errno)); unlink(tmp); return; }
+    sync();
+    fprintf(out, "OK %zu bytes sum %08x\n", size, sum);
+}
+
+/* a command line on the USB serial console (tools/oc.py on the PC): a running OneCart can be inspected, updated and reset without hands
+ * or a second system. Started after the game, so it costs no boot time.
+ *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | reset | reboot | poweroff
+ *   | hold | release */
 static void shell(void)
 {
     int fd = -1;
     for (int i = 0; i < 100 && fd < 0; i++) { fd = open("/dev/ttyGS0", O_RDWR | O_NOCTTY); if (fd < 0) usleep(100000); }
     if (fd < 0) _exit(0);
     struct termios t;
-    if (!tcgetattr(fd, &t)) { t.c_lflag &= ~(ECHO | ECHONL); t.c_oflag |= OPOST | ONLCR; tcsetattr(fd, TCSANOW, &t); }
+    if (!tcgetattr(fd, &t)) { cfmakeraw(&t); tcsetattr(fd, TCSANOW, &t); }
     FILE *out = fdopen(dup(fd), "w");
     setvbuf(out, NULL, _IOLBF, 0);
     int mem = open("/dev/mem", O_RDWR | O_SYNC);
@@ -200,14 +218,28 @@ static void shell(void)
         sscanf(line, "%31s %399s", cmd, arg);
         if (!strcmp(cmd, "r") || !strcmp(cmd, "w")) {
             sscanf(line, "%*s %lx %lx", &a1, &a2);
-            if (mem < 0) { fprintf(out, "ERR no /dev/mem\n"); continue; }
             off_t base = a1 & ~4095UL;
-            volatile uint32_t *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, mem, base);
-            if (p == MAP_FAILED) { fprintf(out, "ERR mmap %s\n", strerror(errno)); continue; }
-            size_t o = (a1 - base) / 4;
-            if (cmd[0] == 'w') { p[o] = a2; fprintf(out, "OK %#lx <- %#lx\n", a1, a2); }
-            else { int n = a2 ? (int)a2 : 1; if (n > 64) n = 64; for (int i = 0; i < n; i++) fprintf(out, "%#lx %#010x\n", a1 + i * 4, p[o + i]); }
-            munmap((void *)p, 8192);
+            volatile uint32_t *p = mem < 0 ? MAP_FAILED : mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, mem, base);
+            if (p == MAP_FAILED) fprintf(out, "ERR mmap %s\n", strerror(errno));
+            else {
+                size_t o = (a1 - base) / 4;
+                if (cmd[0] == 'w') { p[o] = a2; fprintf(out, "OK %#lx <- %#lx\n", a1, a2); }
+                else { int n = a2 ? (int)a2 : 1; if (n > 64) n = 64; for (int i = 0; i < n; i++) fprintf(out, "%#lx %#010x\n", a1 + i * 4, p[o + i]); }
+                munmap((void *)p, 8192);
+            }
+        } else if (!strcmp(cmd, "put")) {
+            unsigned long size = 0;
+            sscanf(line, "%*s %*s %lu", &size);
+            fflush(out);
+            shell_put(fd, out, arg, size);
+        } else if (!strcmp(cmd, "rm")) fprintf(out, unlink(arg) ? "ERR %s\n" : "OK\n", strerror(errno));
+        else if (!strcmp(cmd, "mv")) {
+            char to[400] = "";
+            sscanf(line, "%*s %*s %399s", to);
+            fprintf(out, rename(arg, to) ? "ERR %s\n" : "OK\n", strerror(errno));
+            sync();
+        } else if (!strcmp(cmd, "log")) {
+            fwrite(logbuf, 1, loglen, out);
         } else if (!strcmp(cmd, "dmesg")) {
             static char k[1 << 18];
             int n = klogctl(3, k, sizeof k);
@@ -273,7 +305,6 @@ int main(void)
     if (debug) setenv("ONECART_DEBUG", "1", 1);
     hwwdt_open();
     hwwdt_arm();
-    int pictured = !show_cartridge();
     /* the arm generic counter (24 MHz) runs from the SoC's reset: time since power-on, boot ROM and U-Boot included */
     uint64_t cnt, freq;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
@@ -292,8 +323,6 @@ int main(void)
         _exit(0);
     }
     if (mount_card()) give_up("no cartridge card found");
-    if (!pictured) pictured = !show_cartridge();
-    say("cartridge picture %s", pictured ? "shown" : "not shown (no framebuffer)");
     save_log("/card");
     if (debug && !watchdog_ok) {
         /* nothing could bring the board back: stay up for the shell rather than risk a hang */
@@ -319,6 +348,8 @@ int main(void)
         execl("/cart", "cart", "/card", (char *)NULL);
         _exit(127);
     }
+    /* the maintenance shell, once the game has the CPU it needs to start (debug boots have had it from the start) */
+    if (!debug && fork() == 0) { sleep(3); shell(); }
     int status;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
