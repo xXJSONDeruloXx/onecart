@@ -39,7 +39,7 @@
 static struct {
     int rotate;            /* how the framebuffer is turned relative to the landscape picture: 0, 90, 180, 270; -1 ("auto"): 270 on a
                             * portrait panel (RG28XX), else 0 */
-    int scale_fill;        /* 1: as large as the panel allows keeping the aspect; 0: largest integer scale */
+    int scale_fill;        /* 0: largest whole-number scale (sharp); 1: as large as the panel allows keeping the aspect; 2: the whole panel */
     int volume;            /* 0..20 */
     int brightness;        /* 0..20 */
     int ff_speed;          /* frames per shown frame while fast-forwarding */
@@ -47,7 +47,11 @@ static struct {
     int rewind_every;      /* frames between rewind snapshots */
     int autosave_minutes;  /* resume state written this often as well (crash safety); 0 = only at power off */
     int debug_seconds;     /* > 0: run this long, write a screenshot and the log, save, reboot (for testing without hands) */
-} cfg = { -1, 1, 14, 14, 4, 30, 6, 5, 0 };
+    int screen_filter;     /* 0: none; 1: scanlines; 2: LCD grid (the last row/column of each game pixel drawn at half brightness) */
+    int colors;            /* 0: as the game draws them; 1: the GBA LCD's colours (the core's colour correction) */
+    int ghosting;          /* the core's interframe blending: 0 off, 1 simple, 2 smart, 3 LCD ghosting */
+} cfg = { -1, 1, 14, 14, 4, 30, 6, 5, 0, 0, 0, 0 };
+static volatile int core_options_changed;   /* colours or ghosting changed in the menu: the core reads its options again */
 
 static char card[256], gamedir[256], rom[512], sav[512], state[512], logpath[512], ini[512];
 static FILE *logfile;
@@ -93,6 +97,9 @@ static void read_ini(void)
         else if (!strcmp(key, "rewind_every")) cfg.rewind_every = v;
         else if (!strcmp(key, "autosave_minutes")) cfg.autosave_minutes = v;
         else if (!strcmp(key, "debug_seconds")) cfg.debug_seconds = v;
+        else if (!strcmp(key, "screen_filter")) cfg.screen_filter = v;
+        else if (!strcmp(key, "colors")) cfg.colors = v;
+        else if (!strcmp(key, "ghosting")) cfg.ghosting = v;
     }
     fclose(f);
 }
@@ -103,6 +110,7 @@ static void write_ini_levels(void)
 {
     struct { const char *key; int value; int done; } kv[] = {
         { "volume", cfg.volume, 0 }, { "brightness", cfg.brightness, 0 }, { "ff_speed", cfg.ff_speed, 0 }, { "scale_fill", cfg.scale_fill, 0 },
+        { "screen_filter", cfg.screen_filter, 0 }, { "colors", cfg.colors, 0 }, { "ghosting", cfg.ghosting, 0 },
     };
     const int nkv = sizeof kv / sizeof kv[0];
     char buf[8192] = "";
@@ -509,11 +517,21 @@ static uint32_t src_buf[256 * 224];
 static int src_w, src_h;
 static int pic_w, pic_h, pic_x, pic_y;   /* the scaled picture's size and place in the landscape screen */
 static int xmap[MAX_W], ymap[MAX_H];
+static uint8_t xedge[MAX_W], yedge[MAX_H];   /* the picture's last column/row of each game pixel (screen filters) */
+
+/* scanlines darken the last row of each game pixel, the LCD grid its last row and column */
+static inline uint32_t filtered(uint32_t v, int x, int y)
+{
+    if (cfg.screen_filter == 1 ? yedge[y] : cfg.screen_filter == 2 ? (xedge[x] | yedge[y]) : 0) return (v >> 1) & 0x7f7f7f;
+    return v;
+}
 
 static void layout(void)
 {
     if (!src_w || !src_h) return;
-    if (cfg.scale_fill) {
+    if (cfg.scale_fill == 2) {
+        pic_w = lw; pic_h = lh;
+    } else if (cfg.scale_fill) {
         pic_w = lw; pic_h = src_h * lw / src_w;
         if (pic_h > lh) { pic_h = lh; pic_w = src_w * lh / src_h; }
     } else {
@@ -525,6 +543,8 @@ static void layout(void)
     pic_y = (lh - pic_h) / 2;
     for (int x = 0; x < pic_w; x++) xmap[x] = x * src_w / pic_w;
     for (int y = 0; y < pic_h; y++) ymap[y] = y * src_h / pic_h;
+    for (int x = 0; x < pic_w; x++) xedge[x] = x + 1 == pic_w || xmap[x + 1] != xmap[x];
+    for (int y = 0; y < pic_h; y++) yedge[y] = y + 1 == pic_h || ymap[y + 1] != ymap[y];
 }
 
 static void render_frame_buf(void)
@@ -534,7 +554,7 @@ static void render_frame_buf(void)
     for (int y = 0; y < pic_h; y++) {
         const uint32_t *row = src_buf + ymap[y] * src_w;
         uint32_t *out = frame_buf + (pic_y + y) * lw + pic_x;
-        for (int x = 0; x < pic_w; x++) out[x] = row[xmap[x]];
+        for (int x = 0; x < pic_w; x++) out[x] = filtered(row[xmap[x]], x, y);
     }
 }
 
@@ -548,7 +568,7 @@ static void draw_direct_to(uint32_t *dst, const uint32_t *unused)
         if (px < 0 || px >= pic_w) { memset(d, 0, (size_t)lh * 4); continue; }
         const uint32_t *col = src_buf + xmap[px];
         for (int ly = 0; ly < pic_y; ly++) d[ly] = 0;
-        for (int y = 0; y < pic_h; y++) d[pic_y + y] = col[ymap[y] * src_w];
+        for (int y = 0; y < pic_h; y++) d[pic_y + y] = filtered(col[ymap[y] * src_w], px, y);
         for (int ly = pic_y + pic_h; ly < lh; ly++) d[ly] = 0;
     }
 }
@@ -568,7 +588,7 @@ static void draw_direct_landscape_to(uint32_t *dst, const uint32_t *unused)
         if (py < 0 || py >= pic_h) { memset(d, 0, (size_t)lw * 4); continue; }
         const uint32_t *row = src_buf + ymap[py] * src_w;
         for (int x = 0; x < pic_x; x++) d[x] = 0;
-        for (int x = 0; x < pic_w; x++) d[pic_x + x] = row[xmap[x]];
+        for (int x = 0; x < pic_w; x++) d[pic_x + x] = filtered(row[xmap[x]], x, py);
         for (int x = pic_x + pic_w; x < lw; x++) d[x] = 0;
     }
 }
@@ -843,10 +863,17 @@ static bool environ_cb(unsigned cmd, void *data)
         if (!strcmp(v->key, "mgba_skip_bios")) { v->value = "ON"; return true; }
         if (!strcmp(v->key, "mgba_frameskip")) { v->value = "0"; return true; }
         if (!strcmp(v->key, "mgba_idle_optimization")) { v->value = "Remove Known"; return true; }
+        if (!strcmp(v->key, "mgba_color_correction")) { v->value = cfg.colors ? "Auto" : "OFF"; return true; }
+        if (!strcmp(v->key, "mgba_interframe_blending")) {
+            static const char *modes[] = { "OFF", "mix", "mix_smart", "lcd_ghosting" };
+            v->value = modes[cfg.ghosting >= 0 && cfg.ghosting < 4 ? cfg.ghosting : 0];
+            return true;
+        }
         return false;
     }
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-        *(bool *)data = false;
+        *(bool *)data = core_options_changed;
+        core_options_changed = 0;
         return true;
     }
     return false;
@@ -1075,7 +1102,7 @@ static void battery_text(char *out, size_t n)
     snprintf(out, n, "BATTERY %s%%%s", cap, !strncmp(status, "Charging", 8) ? ", CHARGING" : !strncmp(status, "Full", 4) ? ", FULL" : "");
 }
 
-enum { M_RESUME, M_SAVE, M_LOAD, M_VOLUME, M_BRIGHTNESS, M_FF, M_SCALE, M_RESET, M_POWER, M_COUNT };
+enum { M_RESUME, M_SAVE, M_LOAD, M_VOLUME, M_BRIGHTNESS, M_FF, M_SCALE, M_FILTER, M_COLORS, M_GHOSTING, M_RESET, M_POWER, M_COUNT };
 static const int ff_speeds[] = { 2, 3, 4, 6, 8 };
 static uint32_t menu_buf[MAX_W * MAX_H];
 
@@ -1112,13 +1139,20 @@ static void menu_draw(int sel, const char *note)
         case M_VOLUME: snprintf(row, sizeof row, "VOLUME        < %2d >", cfg.volume); break;
         case M_BRIGHTNESS: snprintf(row, sizeof row, "BRIGHTNESS    < %2d >", cfg.brightness); break;
         case M_FF: snprintf(row, sizeof row, "FAST-FORWARD  < %dX >", cfg.ff_speed); break;
-        case M_SCALE: snprintf(row, sizeof row, "PICTURE       < %s >", cfg.scale_fill ? "FILL" : "SHARP"); break;
+        case M_SCALE: snprintf(row, sizeof row, "PICTURE       < %s >", cfg.scale_fill == 2 ? "STRETCH" : cfg.scale_fill ? "FILL" : "SHARP"); break;
+        case M_FILTER: snprintf(row, sizeof row, "FILTER        < %s >", cfg.screen_filter == 1 ? "SCANLINES" : cfg.screen_filter == 2 ? "LCD GRID" : "NONE"); break;
+        case M_COLORS: snprintf(row, sizeof row, "COLORS        < %s >", cfg.colors ? "GBA LCD" : "NATIVE"); break;
+        case M_GHOSTING: {
+            static const char *names[] = { "OFF", "SIMPLE", "SMART", "LCD" };
+            snprintf(row, sizeof row, "GHOSTING      < %s >", names[cfg.ghosting >= 0 && cfg.ghosting < 4 ? cfg.ghosting : 0]);
+            break;
+        }
         case M_RESET: snprintf(row, sizeof row, "RESET GAME"); break;
         case M_POWER: snprintf(row, sizeof row, "SAVE AND POWER OFF"); break;
         }
         if (i == sel) draw_text(menu_buf, lw, lh, x0 - 4, y, 3, 0xffd040, ">");
         draw_text(menu_buf, lw, lh, x0 + 20, y, 3, i == sel ? 0xffd040 : 0xe0e0e8, row);
-        y += 33;
+        y += 28;
     }
     y += 4;
     draw_text(menu_buf, lw, lh, x0, y, 2, note && note[0] ? 0x80e080 : 0x808090,
@@ -1179,7 +1213,10 @@ static int menu(void)
                             settings = 1;
                             break;
                         }
-                        case M_SCALE: cfg.scale_fill = !cfg.scale_fill; settings = 1; break;
+                        case M_SCALE: cfg.scale_fill = (cfg.scale_fill + step + 3) % 3; settings = 1; break;
+                        case M_FILTER: cfg.screen_filter = (cfg.screen_filter + step + 3) % 3; settings = 1; break;
+                        case M_COLORS: cfg.colors = !cfg.colors; core_options_changed = 1; settings = 1; break;
+                        case M_GHOSTING: cfg.ghosting = (cfg.ghosting + step + 4) % 4; core_options_changed = 1; settings = 1; break;
                         }
                     }
                     if (code == BTN_EAST) {
@@ -1201,7 +1238,10 @@ static int menu(void)
                             osd.kind = OSD_RESET; osd.until = now() + 1;
                             return 0;
                         case M_POWER: return 1;
-                        case M_SCALE: cfg.scale_fill = !cfg.scale_fill; settings = 1; break;
+                        case M_SCALE: cfg.scale_fill = (cfg.scale_fill + 1) % 3; settings = 1; break;
+                        case M_FILTER: cfg.screen_filter = (cfg.screen_filter + 1) % 3; settings = 1; break;
+                        case M_COLORS: cfg.colors = !cfg.colors; core_options_changed = 1; settings = 1; break;
+                        case M_GHOSTING: cfg.ghosting = (cfg.ghosting + 1) % 4; core_options_changed = 1; settings = 1; break;
                         }
                     }
                 }

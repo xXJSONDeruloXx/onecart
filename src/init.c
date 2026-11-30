@@ -508,6 +508,13 @@ static void shell(void)
             if (k >= 0) close(k);
         }
         else if (!strcmp(cmd, "bootloader")) bootloader_write(out, arg);
+        else if (!strcmp(cmd, "mount")) {
+            /* mount DEV DIR: a card init left unmounted (slot 2 without a game), for maintenance */
+            char dir[200] = "";
+            sscanf(line, "%*s %*s %199s", dir);
+            mkdir(dir, 0755);
+            fprintf(out, try_mount(arg, dir) ? "ERR %s\n" : "OK\n", strerror(errno));
+        }
         else if (!strcmp(cmd, "menu")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR2) ? "OK\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "restart")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR1) ? "OK saving and restarting\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }

@@ -44,8 +44,9 @@ def main():
         deadline = time.time() + 60
         while len(buf) < want and time.time() < deadline:
             buf += s.read(1 << 16)
-        time.sleep(0.5)
-        s.read(1 << 16)
+        # the device sends every page of the framebuffer: the rest is read and dropped, or it would land in the next command's reply
+        while s.read(1 << 16) and time.time() < deadline + 120:
+            pass
     if len(buf) < want:
         sys.exit(f"short read: {len(buf)} of {want} bytes")
     img = Image.frombytes("RGBX", (W, H), buf[:want], "raw", "BGRX").convert("RGB")
