@@ -34,7 +34,7 @@ case "${1:-}" in
     fi
     "$FEL" ver | grep -q AWUSBFEX || { step "FEL did not appear"; exit 1; }
     # the debug kernel's console arrives over USB serial: recorded in out/serial.log while OneCart runs
-    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/serial.ps1)" "$(cygpath -w out/serial.log)" 200 &
+    rm -f out/serial.log; python tools/oc.py log out/serial.log 200 &
     # the hardware watchdog resets to muOS 16 s after its last feed whatever U-Boot, the kernel or OneCart do; U-Boot and init feed it
     "$FEL" writel 0x030090B4 1 && "$FEL" writel 0x030090B8 0xB1 && "$FEL" writel 0x030090B0 0x14AF || { step "could not arm the watchdog"; exit 1; }
     step "U-Boot over FEL"

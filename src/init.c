@@ -14,7 +14,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <stdint.h>
 #include <sys/klog.h>
+#include <sys/mman.h>
+#include <termios.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -28,6 +32,7 @@
 static char logbuf[16384];
 static size_t loglen;
 static int debug;
+static int watchdog_ok;
 
 static void say(const char *fmt, ...)
 {
@@ -119,6 +124,8 @@ static void list_block(void)
     say("block devices: %s", names);
 }
 
+static void reset_board(void);
+
 static void give_up(const char *why)
 {
     say("%s", why);
@@ -135,8 +142,101 @@ static void give_up(const char *why)
         }
     sync();
     sleep(debug ? 15 : 5);
+    if (debug) reset_board();
     hwwdt_bite();
-    reboot(debug ? RB_AUTOBOOT : RB_POWER_OFF);
+    reboot(RB_POWER_OFF);
+}
+
+/* debug only: a command line on the USB serial console (tools/oc.py on the PC), so a running OneCart can be inspected and reset without hands.
+ *   r ADDR [N] | w ADDR VAL | dmesg | cat PATH | ls PATH | probe | reset | reboot | poweroff | hold | release */
+static void shell(void)
+{
+    int fd = -1;
+    for (int i = 0; i < 100 && fd < 0; i++) { fd = open("/dev/ttyGS0", O_RDWR | O_NOCTTY); if (fd < 0) usleep(100000); }
+    if (fd < 0) _exit(0);
+    struct termios t;
+    if (!tcgetattr(fd, &t)) { t.c_lflag &= ~(ECHO | ECHONL); t.c_oflag |= OPOST | ONLCR; tcsetattr(fd, TCSANOW, &t); }
+    FILE *out = fdopen(dup(fd), "w");
+    setvbuf(out, NULL, _IOLBF, 0);
+    int mem = open("/dev/mem", O_RDWR | O_SYNC);
+    fprintf(out, "\nonecart shell ready\n");
+    char line[512];
+    size_t len = 0;
+    for (;;) {
+        struct pollfd pf = { fd, POLLIN, 0 };
+        int r = poll(&pf, 1, 1000);
+        if (!access("/hold", F_OK)) { hwwdt_deadline = 0; hwwdt_feed(); }
+        if (r <= 0) continue;
+        char c;
+        if (read(fd, &c, 1) != 1) { usleep(200000); continue; }
+        if (c != '\n' && c != '\r') { if (len < sizeof line - 1) line[len++] = c; continue; }
+        line[len] = 0;
+        len = 0;
+        if (!line[0]) continue;
+        char cmd[32] = "", arg[400] = "";
+        unsigned long a1 = 0, a2 = 0;
+        sscanf(line, "%31s %399s", cmd, arg);
+        if (!strcmp(cmd, "r") || !strcmp(cmd, "w")) {
+            sscanf(line, "%*s %lx %lx", &a1, &a2);
+            if (mem < 0) { fprintf(out, "ERR no /dev/mem\n"); continue; }
+            off_t base = a1 & ~4095UL;
+            volatile uint32_t *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, mem, base);
+            if (p == MAP_FAILED) { fprintf(out, "ERR mmap %s\n", strerror(errno)); continue; }
+            size_t o = (a1 - base) / 4;
+            if (cmd[0] == 'w') { p[o] = a2; fprintf(out, "OK %#lx <- %#lx\n", a1, a2); }
+            else { int n = a2 ? (int)a2 : 1; if (n > 64) n = 64; for (int i = 0; i < n; i++) fprintf(out, "%#lx %#010x\n", a1 + i * 4, p[o + i]); }
+            munmap((void *)p, 8192);
+        } else if (!strcmp(cmd, "dmesg")) {
+            static char k[1 << 18];
+            int n = klogctl(3, k, sizeof k);
+            if (n > 0) fwrite(k, 1, n, out);
+        } else if (!strcmp(cmd, "cat")) {
+            int f = open(arg, O_RDONLY);
+            if (f < 0) fprintf(out, "ERR %s\n", strerror(errno));
+            else { char b[4096]; ssize_t n; while ((n = read(f, b, sizeof b)) > 0) fwrite(b, 1, n, out); close(f); }
+        } else if (!strcmp(cmd, "ls")) {
+            DIR *d = opendir(arg[0] ? arg : "/");
+            struct dirent *e;
+            if (!d) fprintf(out, "ERR %s\n", strerror(errno));
+            else { while ((e = readdir(d))) fprintf(out, "%s\n", e->d_name); closedir(d); }
+        } else if (!strcmp(cmd, "probe")) {
+            int ok = hwwdt_probe();
+            hwwdt_arm();
+            fprintf(out, "probe %d\n", ok);
+        } else if (!strcmp(cmd, "hold")) { close(open("/hold", O_CREAT | O_WRONLY, 0644)); fprintf(out, "OK holding\n"); }
+        else if (!strcmp(cmd, "release")) { unlink("/hold"); fprintf(out, "OK released\n"); }
+        else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }
+        else if (!strcmp(cmd, "reboot")) { fprintf(out, "OK\n"); sync(); hwwdt_bite(); reboot(RB_AUTOBOOT); }
+        else if (!strcmp(cmd, "poweroff")) { fprintf(out, "OK\n"); sync(); hwwdt_bite(); reboot(RB_POWER_OFF); }
+        else fprintf(out, "ERR unknown %s\n", cmd);
+        fprintf(out, "END\n");
+    }
+}
+
+/* back to muOS (debug) or the next boot of the game: the SoC is reset by the watchdog directly, the kernel's reboot path is not used */
+static void reset_board(void)
+{
+    if (!access("/hold", F_OK)) { say("holding (shell asked): not resetting"); for (;;) pause(); }
+    say("resetting the board");
+    hwwdt_reset_now();
+    say("the direct reset did not happen; trying the kernel's");
+    hwwdt_bite();
+    reboot(RB_AUTOBOOT);
+}
+
+static void probe_watchdog(const char *when)
+{
+    uint32_t rtc0 = 0, rtc1 = 0, losc = 0, gate = 0;
+    int mem = open("/dev/mem", O_RDONLY | O_SYNC);
+    volatile uint32_t *rtc = mem < 0 ? MAP_FAILED : mmap(NULL, 4096, PROT_READ, MAP_SHARED, mem, 0x07000000);
+    if (mem >= 0) close(mem);
+    if (rtc != MAP_FAILED) { rtc0 = rtc[0x14 / 4]; losc = rtc[0]; gate = rtc[0x60 / 4]; }
+    int ok = hwwdt_probe();
+    if (rtc != MAP_FAILED) { rtc1 = rtc[0x14 / 4]; munmap((void *)rtc, 4096); }
+    hwwdt_arm();
+    say("watchdog check %s: %s (rtc time %#x -> %#x, losc_ctrl %#x, losc_out %#x)", when,
+        ok == 1 ? "counts" : ok == 0 ? "DOES NOT COUNT" : "not reachable", rtc0, rtc1, losc, gate);
+    watchdog_ok = ok == 1;
 }
 
 int main(void)
@@ -152,10 +252,28 @@ int main(void)
     hwwdt_open();
     hwwdt_arm();
     say("init up");
-    /* a debug boot always comes back to muOS: a watchdog reboots after two minutes whatever else happens */
-    if (debug && fork() == 0) { sleep(120); hwwdt_bite(); kill(-1, SIGKILL); sync(); reboot(RB_AUTOBOOT); _exit(0); }
+    if (debug && fork() == 0) shell();
+    if (debug) probe_watchdog("at boot");
+    /* a debug boot always comes back to muOS: after two minutes the board is reset whatever else happens */
+    if (debug && fork() == 0) {
+        sleep(120);
+        if (!access("/hold", F_OK)) _exit(0);
+        say("two minutes are up");
+        kill(-1, SIGKILL);
+        sync();
+        reset_board();
+        _exit(0);
+    }
     if (mount_card()) give_up("no cartridge card found");
     save_log("/card");
+    if (debug && !watchdog_ok) {
+        /* nothing could bring the board back: stay up for the shell rather than risk a hang */
+        say("the watchdog does not count: not starting the game, holding for the shell");
+        close(open("/hold", O_CREAT | O_WRONLY, 0644));
+        save_log("/card");
+        sync();
+        for (;;) pause();
+    }
     /* full speed from the start: the game is the only thing running */
     for (int c = 0; c < 4; c++) {
         char p[96];
@@ -175,12 +293,15 @@ int main(void)
     int status;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
+    int restart = WIFEXITED(status) && WEXITSTATUS(status) == 42;
     say("frontend ended (status %d)", status);
+    if (debug) probe_watchdog("at the end");
     save_log("/card");
     sync();
     umount("/card");
-    sleep(debug ? 3 : 0);
+    sync();
+    if (debug || restart) reset_board();
     hwwdt_bite();
-    reboot(debug ? RB_AUTOBOOT : RB_POWER_OFF);
+    reboot(RB_POWER_OFF);
     return 0;
 }

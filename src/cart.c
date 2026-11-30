@@ -611,7 +611,9 @@ static void finish(int how)
     logm("finished after %.1f s of play; powering %s", now() - first_frame_at, how == RB_AUTOBOOT ? "back up (reboot)" : "off");
     if (logfile) fclose(logfile);
     sync();
-    if (getpid() == 1 || getenv("ONECART_INIT")) { hwwdt_bite(); reboot(how); }
+    /* under OneCart's init, init powers off or resets once the card is unmounted */
+    if (getenv("ONECART_INIT")) exit(how == RB_AUTOBOOT ? 42 : 0);
+    if (getpid() == 1) { hwwdt_bite(); reboot(how); }
     exit(0);
 }
 

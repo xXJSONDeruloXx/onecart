@@ -59,6 +59,34 @@ static inline void hwwdt_feed(void)
     hwwdt_page[HWWDT_CTRL / 4] = HWWDT_RELOAD;
 }
 
+/* checks that the countdown runs, without any risk of a reset: interrupt-only mode with a 1 s interval, then the pending bit. Leaves the
+ * watchdog stopped; the caller arms it again. 1: counts, 0: does not, -1: registers not reachable */
+static inline int hwwdt_probe(void)
+{
+    if (!hwwdt_page) return -1;
+    hwwdt_page[0x0a4 / 4] = 1;
+    hwwdt_page[HWWDT_CFG / 4] = 2;
+    hwwdt_page[HWWDT_MODE / 4] = (0x1 << 4) | 1;
+    hwwdt_page[HWWDT_CTRL / 4] = HWWDT_RELOAD;
+    usleep(1300000);
+    int fired = hwwdt_page[0x0a4 / 4] & 1;
+    hwwdt_page[HWWDT_MODE / 4] = 0;
+    hwwdt_page[0x0a4 / 4] = 1;
+    hwwdt_page[HWWDT_CFG / 4] = 1;
+    return fired;
+}
+
+/* resets the whole SoC now (0.5 s), without the kernel's shutdown path; returns only if the reset did not happen */
+static inline void hwwdt_reset_now(void)
+{
+    if (!hwwdt_page) return;
+    hwwdt_dead = 1;
+    hwwdt_page[HWWDT_CFG / 4] = 1;
+    hwwdt_page[HWWDT_MODE / 4] = (0x0 << 4) | 1;
+    hwwdt_page[HWWDT_CTRL / 4] = HWWDT_RELOAD;
+    sleep(3);
+}
+
 /* from now on nobody feeds it (every feeder sees the changed interval): the handheld resets 10 s from now unless the kernel finishes the
  * reboot or poweroff first */
 static inline void hwwdt_bite(void)

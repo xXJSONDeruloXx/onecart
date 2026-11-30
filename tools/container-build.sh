@@ -43,9 +43,9 @@ step "card image"
 rm -rf /build/img && mkdir -p /build/img/boot /build/img/extlinux
 cp /w/out/kernel/Image /build/img/boot/Image
 cp /w/out/kernel/rg28xx.dtb /build/img/boot/rg28xx.dtb
-APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5"
+APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5 clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
 # a debug build shows the kernel on the panel and on the USB serial console, and reboots (to muOS) on failure
-[ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug"
+[ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
 cat > /build/img/extlinux/extlinux.conf <<EOF
 TIMEOUT 0
 DEFAULT onecart
