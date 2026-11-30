@@ -1,4 +1,4 @@
-/* OneCart init (PID 1, in the initramfs): mounts the kernel filesystems, loads the pad driver, finds the cartridge card and runs the
+/* OneCart init (PID 1, in the initramfs): mounts the kernel filesystems, finds the cartridge card and runs the
  * frontend. Nothing else runs. When the frontend ends (it powers off by itself on the power button), the card is synced and the handheld
  * powers off.
  *
@@ -18,7 +18,7 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -59,15 +59,6 @@ static void save_log(const char *dir)
     int n = klogctl(3, kbuf, sizeof kbuf);
     if (n > 0) { write(fd, "\n--- kernel ---\n", 16); write(fd, kbuf, n); }
     fsync(fd);
-    close(fd);
-}
-
-static void load_module(const char *path)
-{
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { say("no %s", path); return; }
-    if (syscall(SYS_finit_module, fd, "", 0) && errno != EEXIST) say("loading %s: %s", path, strerror(errno));
-    else say("loaded %s", path);
     close(fd);
 }
 
@@ -144,6 +135,7 @@ static void give_up(const char *why)
         }
     sync();
     sleep(debug ? 15 : 5);
+    hwwdt_bite();
     reboot(debug ? RB_AUTOBOOT : RB_POWER_OFF);
 }
 
@@ -156,11 +148,12 @@ int main(void)
     int fd = open("/proc/cmdline", O_RDONLY);
     if (fd >= 0) { read(fd, cmdline, sizeof cmdline - 1); close(fd); }
     debug = strstr(cmdline, "onecart.debug") != NULL;
+    if (debug) setenv("ONECART_DEBUG", "1", 1);
     hwwdt_open();
     hwwdt_arm();
     say("init up");
     /* a debug boot always comes back to muOS: a watchdog reboots after two minutes whatever else happens */
-    if (debug && fork() == 0) { sleep(120); sync(); reboot(RB_AUTOBOOT); _exit(0); }
+    if (debug && fork() == 0) { sleep(120); hwwdt_bite(); kill(-1, SIGKILL); sync(); reboot(RB_AUTOBOOT); _exit(0); }
     if (mount_card()) give_up("no cartridge card found");
     save_log("/card");
     /* full speed from the start: the game is the only thing running */
@@ -171,10 +164,9 @@ int main(void)
         if (g >= 0) { write(g, "performance", 11); close(g); }
     }
     hwwdt_feed();
-    say("watchdog %s", hwwdt_page ? "fed directly" : "NOT reachable");
+    say("watchdog %s (mode %#x cfg %#x)", hwwdt_page ? "fed directly" : "NOT reachable", hwwdt_page ? hwwdt_page[HWWDT_MODE / 4] : 0, hwwdt_page ? hwwdt_page[HWWDT_CFG / 4] : 0);
     save_log("/card");
     setenv("ONECART_INIT", "1", 1);
-    if (debug) setenv("ONECART_DEBUG", "1", 1);
     pid_t pid = fork();
     if (pid == 0) {
         execl("/cart", "cart", "/card", (char *)NULL);
@@ -188,6 +180,7 @@ int main(void)
     sync();
     umount("/card");
     sleep(debug ? 3 : 0);
+    hwwdt_bite();
     reboot(debug ? RB_AUTOBOOT : RB_POWER_OFF);
     return 0;
 }

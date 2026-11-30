@@ -64,6 +64,7 @@ static void logm(const char *fmt, ...)
     va_end(ap);
     fputc('\n', logfile);
     fflush(logfile);
+    if (getenv("ONECART_DEBUG")) fsync(fileno(logfile));
 }
 
 static void read_ini(void)
@@ -470,6 +471,7 @@ static void core_log(enum retro_log_level level, const char *fmt, ...)
     vfprintf(logfile, fmt, ap);
     va_end(ap);
     fflush(logfile);
+    if (getenv("ONECART_DEBUG")) fsync(fileno(logfile));
 }
 
 static bool environ_cb(unsigned cmd, void *data)
@@ -609,7 +611,7 @@ static void finish(int how)
     logm("finished after %.1f s of play; powering %s", now() - first_frame_at, how == RB_AUTOBOOT ? "back up (reboot)" : "off");
     if (logfile) fclose(logfile);
     sync();
-    if (getpid() == 1 || getenv("ONECART_INIT")) reboot(how);
+    if (getpid() == 1 || getenv("ONECART_INIT")) { hwwdt_bite(); reboot(how); }
     exit(0);
 }
 

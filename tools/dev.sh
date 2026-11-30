@@ -35,6 +35,8 @@ case "${1:-}" in
     "$FEL" ver | grep -q AWUSBFEX || { step "FEL did not appear"; exit 1; }
     # the debug kernel's console arrives over USB serial: recorded in out/serial.log while OneCart runs
     powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/serial.ps1)" "$(cygpath -w out/serial.log)" 200 &
+    # the hardware watchdog resets to muOS 16 s after its last feed whatever U-Boot, the kernel or OneCart do; U-Boot and init feed it
+    "$FEL" writel 0x030090B4 1 && "$FEL" writel 0x030090B8 0xB1 && "$FEL" writel 0x030090B0 0x14AF || { step "could not arm the watchdog"; exit 1; }
     step "U-Boot over FEL"
     "$FEL" -p uboot "$(cygpath -w "$UBOOT" 2>/dev/null || echo "$UBOOT")" || exit 1
     step "OneCart booting from the slot-2 card; waiting for muOS to return (console: out/serial.log)"
@@ -44,7 +46,7 @@ case "${1:-}" in
   fetch)
     wait_muos || exit 1
     m "mkdir -p /tmp/oc && (mountpoint -q /tmp/oc || mount -t vfat ${CARD}p1 /tmp/oc) && ls -la /tmp/oc" | tr -d '\r'
-    for f in onecart.log onecart-screen.ppm; do adb -s "$MUOS" pull "/tmp/oc/$f" "out/$f" >/dev/null 2>&1 && echo "got out/$f"; done
+    for f in onecart.log onecart-boot.log onecart-screen.ppm; do adb -s "$MUOS" pull "/tmp/oc/$f" "out/$f" >/dev/null 2>&1 && echo "got out/$f"; done
     m "umount /tmp/oc" ;;
   sh) m "$2" ;;
   *) sed -n 2,8p "$0" ;;

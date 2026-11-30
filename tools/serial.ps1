@@ -22,7 +22,7 @@ while ((Get-Date) -lt $deadline) {
             catch [System.TimeoutException] { if (-not (Find-Port)) { break } }
         }
         $sp.Close()
-    } catch { Add-Content -Path $Out -Value "== $(Get-Date -Format HH:mm:ss) $port: $($_.Exception.Message)" }
+    } catch { Add-Content -Path $Out -Value "== $(Get-Date -Format HH:mm:ss) ${port}: $($_.Exception.Message)" }
     Start-Sleep -Milliseconds 300
 }
 Add-Content -Path $Out -Value "== $(Get-Date -Format HH:mm:ss) done"
