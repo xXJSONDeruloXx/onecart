@@ -194,24 +194,32 @@ static void shell_put(int fd, FILE *out, const char *path, size_t size)
  *   | hold | release */
 static void shell(void)
 {
-    int fd = -1;
-    for (int i = 0; i < 100 && fd < 0; i++) { fd = open("/dev/ttyGS0", O_RDWR | O_NOCTTY); if (fd < 0) usleep(100000); }
-    if (fd < 0) _exit(0);
-    struct termios t;
-    if (!tcgetattr(fd, &t)) { cfmakeraw(&t); tcsetattr(fd, TCSANOW, &t); }
-    FILE *out = fdopen(dup(fd), "w");
-    setvbuf(out, NULL, _IOLBF, 0);
     int mem = open("/dev/mem", O_RDWR | O_SYNC);
-    fprintf(out, "\nonecart shell ready\n");
     char line[512];
     size_t len = 0;
+    int fd = -1;
+    FILE *out = NULL;
     for (;;) {
+        /* the console comes and goes with the USB link (and can appear late): opened again whenever it is not usable */
+        if (fd < 0) {
+            if (out) { fclose(out); out = NULL; }
+            fd = open("/dev/ttyGS0", O_RDWR | O_NOCTTY);
+            if (fd < 0) { sleep(1); continue; }
+            struct termios t;
+            if (!tcgetattr(fd, &t)) { cfmakeraw(&t); tcsetattr(fd, TCSANOW, &t); }
+            out = fdopen(dup(fd), "w");
+            if (!out) { close(fd); fd = -1; sleep(1); continue; }
+            setvbuf(out, NULL, _IOLBF, 0);
+            fprintf(out, "\nonecart shell ready\n");
+            len = 0;
+        }
         struct pollfd pf = { fd, POLLIN, 0 };
         int r = poll(&pf, 1, 1000);
         if (!access("/hold", F_OK)) { hwwdt_deadline = 0; hwwdt_feed(); }
-        if (r <= 0) continue;
+        if (r < 0 || (r > 0 && (pf.revents & (POLLERR | POLLHUP | POLLNVAL)))) { close(fd); fd = -1; sleep(1); continue; }
+        if (r == 0) continue;
         char c;
-        if (read(fd, &c, 1) != 1) { usleep(200000); continue; }
+        if (read(fd, &c, 1) != 1) { close(fd); fd = -1; sleep(1); continue; }
         if (c != '\n' && c != '\r') { if (len < sizeof line - 1) line[len++] = c; continue; }
         line[len] = 0;
         len = 0;
@@ -397,6 +405,16 @@ int main(void)
         _exit(127);
     }
     cart_pid = pid;
+    /* a trial kernel (tools/trial.sh) is only measured, never kept: after a minute the game saves and the handheld resets into the kernel
+     * on the card, whether or not the trial's USB link works */
+    if (strstr(cmdline, "onecart.trial") && fork() == 0) {
+        sleep(60);
+        say("trial over: back to the card's kernel");
+        kill(pid, SIGUSR1);
+        sleep(15);
+        hwwdt_reset_now();
+        _exit(0);
+    }
     /* the maintenance shell, once the game has the CPU it needs to start (debug boots have had it from the start) */
     if (!debug && fork() == 0) { sleep(3); shell(); }
     /* the boot log goes to the card once the game runs (writing it first cost the boot ~50 ms) */

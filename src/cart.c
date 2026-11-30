@@ -208,7 +208,8 @@ static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 
 static int fb_open(void)
 {
-    fb_fd = open("/dev/fb0", O_RDWR);
+    /* the panel's driver may still be probing when the game starts: up to three seconds */
+    for (int i = 0; i < 300 && (fb_fd = open("/dev/fb0", O_RDWR)) < 0; i++) usleep(10000);
     if (fb_fd < 0) return -1;
     struct fb_fix_screeninfo finfo;
     ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
@@ -567,6 +568,7 @@ static void backlight_apply(void)
 
 #define MAX_DEV 12
 static int in_fd[MAX_DEV], in_n;
+static uint32_t in_seen;   /* event nodes already open: input_open() run again picks up devices that appeared since (late probes) */
 static uint8_t held[KEY_MAX + 1];
 static int turbo_a, turbo_b;
 static unsigned frame_no;
@@ -574,10 +576,12 @@ static unsigned frame_no;
 static void input_open(void)
 {
     for (int i = 0; i < 32 && in_n < MAX_DEV; i++) {
+        if (in_seen & (1u << i)) continue;
         char p[64];
         snprintf(p, sizeof p, "/dev/input/event%d", i);
         int fd = open(p, O_RDONLY | O_NONBLOCK);
         if (fd < 0) continue;
+        in_seen |= 1u << i;
         char name[128] = "";
         ioctl(fd, EVIOCGNAME(sizeof name), name);
         logm("input %s: %s", p, name);
@@ -1217,6 +1221,8 @@ int main(int argc, char **argv)
                  frames_seen * 1000 / span, present_ms / frames_seen, 100 * audio_wait_ms / span);
             underruns = 0; worst_ms = 0; stats_at = t; frames_seen = 0; present_ms = 0; audio_wait_ms = 0;
         }
+        /* buttons whose driver came up after the game started */
+        if (frame_no % 60 == 0 && in_n < MAX_DEV) input_open();
         /* battery save written when the game changed it (checked every few seconds) */
         if (sram_copy && t - last_sram > 3) {
             last_sram = t;
