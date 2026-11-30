@@ -255,7 +255,7 @@ static int read_exact(int fd, char *buf, size_t n)
 }
 
 /* bootloader PATH: the boot loader in PATH (a u-boot-sunxi-with-spl.bin) written to the slot-1 card at 8 KiB, where the boot ROM reads it.
- * The one there is saved first as boot/bootloader-backup.bin; what was written is read back and compared. It must end before the first
+ * The card's original is saved first as boot/bootloader-backup.bin; what was written is read back and compared. It must end before the first
  * partition (16 MiB on OneCart cards). */
 static void bootloader_write(FILE *out, const char *path)
 {
@@ -273,9 +273,11 @@ static void bootloader_write(FILE *out, const char *path)
     if (memcmp(img + 4, "eGON.BT0", 8)) { fprintf(out, "ERR %s has no boot ROM header (eGON.BT0)\n", path); goto done; }
     d = open(dev, O_RDWR | O_SYNC);
     if (d < 0 || pread(d, old, n, 8192) != (ssize_t)n) { fprintf(out, "ERR %s: %s\n", dev, strerror(errno)); goto done; }
-    int b = open("/card/boot/bootloader-backup.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (b < 0 || write(b, old, n) != (ssize_t)n || fsync(b)) { fprintf(out, "ERR saving the old boot loader\n"); if (b >= 0) close(b); goto done; }
-    close(b);
+    /* (the first backup is kept: after several writes it is still the card's original) */
+    int b = open("/card/boot/bootloader-backup.bin", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (b < 0 && errno != EEXIST) { fprintf(out, "ERR saving the old boot loader: %s\n", strerror(errno)); goto done; }
+    if (b >= 0 && (write(b, old, n) != (ssize_t)n || fsync(b))) { fprintf(out, "ERR saving the old boot loader\n"); close(b); goto done; }
+    if (b >= 0) close(b);
     if (pwrite(d, img, n, 8192) != (ssize_t)n || fsync(d)) { fprintf(out, "ERR writing %s: %s\n", dev, strerror(errno)); goto done; }
     posix_fadvise(d, 8192, n, POSIX_FADV_DONTNEED);
     if (pread(d, back, n, 8192) != (ssize_t)n || memcmp(back, img, n)) { fprintf(out, "ERR read back differs\n"); goto done; }
