@@ -1,6 +1,8 @@
 """Takes a picture of a running OneCart's screen over USB (its maintenance shell) and saves it as a PNG, turned the way the player sees it.
-  python tools/screenshot.py out/shot.png [rotate]     (rotate: the panel's rotation from onecart.ini, 270 on the RG28XX)
+  python tools/screenshot.py out/shot.png [rotate]     (rotate: how the picture is turned onto the panel, 270 on the RG28XX, 0 on
+  landscape panels; by default 270 for a portrait panel and 0 otherwise)
 """
+import re
 import sys
 import time
 
@@ -10,17 +12,32 @@ from PIL import Image
 sys.path.insert(0, __file__.rsplit("/", 1)[0].rsplit("\\", 1)[0])
 from oc import wait_port  # noqa: E402
 
-W, H = 480, 640  # the RG28XX panel, portrait
 
 
 def main():
     out = sys.argv[1]
-    rotate = int(sys.argv[2]) if len(sys.argv) > 2 else 270
     port = wait_port(time.time() + 15)
     if not port:
         sys.exit("no OneCart serial port")
-    want = W * H * 4
     with serial.Serial(port, 115200, timeout=0.5) as s:
+        s.reset_input_buffer()
+        # the panel's size (the framebuffer's first page)
+        # (whatever an earlier, cut-short dump left queued is drained first)
+        while s.read(1 << 16):
+            pass
+        s.write(b"cat /sys/class/graphics/fb0/virtual_size\n")
+        reply = b""
+        deadline = time.time() + 5
+        while b"END" not in reply and time.time() < deadline:
+            reply += s.read(1 << 12)
+        reply = reply.decode(errors="replace")
+        size = re.search(r"(\d+),(\d+)", reply)
+        if not size:
+            sys.exit("could not read the panel size: " + reply[-80:])
+        W, vh = int(size.group(1)), int(size.group(2))
+        H = vh // 3 if vh % 3 == 0 and vh // 3 in (480, 640, 720) else vh
+        rotate = int(sys.argv[2]) if len(sys.argv) > 2 else (270 if H > W else 0)
+        want = W * H * 4
         s.reset_input_buffer()
         s.write(b"cat /dev/fb0\n")
         buf = b""

@@ -148,6 +148,7 @@ static int slot2_card(void)
 
 /* the game runs from here: slot 2's card when it holds a game, otherwise the system card in slot 1 */
 static char game_dir[16] = "/card";
+static char card_dev[32], slot2_dev[32];   /* the partitions mounted at /card and /slot2 */
 
 /* slot 1 holds the system (kernel, settings, log) and its own game; a game on a card in slot 2 takes its place */
 static int mount_slots(void)
@@ -159,7 +160,7 @@ static int mount_slots(void)
     for (int t = 0; t < 500 && !(sys && slot2); t++) {
         if (!sys && !slot_dev(SLOT1, dev, sizeof dev)) {
             if (try_mount(dev, "/card")) { if (t % 50 == 0) say("%s: cannot mount (%s)", dev, strerror(errno)); }
-            else if (has_game("/card", 0)) { say("system card in slot 1 (%s)", dev); sys = 1; }
+            else if (has_game("/card", 0)) { say("system card in slot 1 (%s)", dev); snprintf(card_dev, sizeof card_dev, "%s", dev); sys = 1; }
             else { say("%s: no game on it", dev); umount("/card"); }
         }
         if (!slot2) {
@@ -167,7 +168,7 @@ static int mount_slots(void)
             if (cd == 0) { slot2 = 1; say("slot 2 empty"); }
             else if (!slot_dev(SLOT2, dev, sizeof dev) && !try_mount(dev, "/slot2")) {
                 slot2 = 1;
-                if (has_game("/slot2", 1)) { strcpy(game_dir, "/slot2"); say("cartridge in slot 2 (%s)", dev); }
+                if (has_game("/slot2", 1)) { strcpy(game_dir, "/slot2"); snprintf(slot2_dev, sizeof slot2_dev, "%s", dev); say("cartridge in slot 2 (%s)", dev); }
                 else { say("slot 2 (%s): no game on it", dev); umount("/slot2"); }
             /* a card that never comes up gets three seconds; without a switch reading, a short look */
             } else if (sys && ++waited > (cd > 0 ? 150 : 25)) {
@@ -195,7 +196,7 @@ static int mount_card(void)
             snprintf(dev, sizeof dev, "/dev/mmcblk%dp1", n);
             if (access(dev, F_OK)) continue;
             if (try_mount(dev, "/card")) { if (attempt % 50 == 0) say("%s: cannot mount (%s)", dev, strerror(errno)); continue; }
-            if (has_game("/card", 0)) { say("cartridge on %s", dev); return 0; }
+            if (has_game("/card", 0)) { say("cartridge on %s", dev); snprintf(card_dev, sizeof card_dev, "%s", dev); return 0; }
             say("%s: no game on it", dev);
             umount("/card");
         }
@@ -215,6 +216,82 @@ static void list_block(void)
         if (e->d_name[0] != '.' && strlen(names) + strlen(e->d_name) + 2 < sizeof names) { strcat(names, e->d_name); strcat(names, " "); }
     closedir(d);
     say("block devices: %s", names);
+}
+
+/* the processes that still have a file under dir open or mapped, as "pid:comm path" lines */
+static void list_holders(const char *dir, char *buf, size_t n)
+{
+    buf[0] = 0;
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct dirent *e;
+    size_t dl = strlen(dir);
+    while ((e = readdir(d))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char p[300], link[300], comm[32] = "?";
+        snprintf(p, sizeof p, "/proc/%s/comm", e->d_name);
+        FILE *c = fopen(p, "r");
+        if (c) { if (fgets(comm, sizeof comm, c)) comm[strcspn(comm, "\n")] = 0; fclose(c); }
+        snprintf(p, sizeof p, "/proc/%s/cwd", e->d_name);
+        ssize_t l = readlink(p, link, sizeof link - 1);
+        if (l > 0) { link[l] = 0; if (!strncmp(link, dir, dl)) snprintf(buf + strlen(buf), n - strlen(buf), "%s:%s cwd %s\n", e->d_name, comm, link); }
+        snprintf(p, sizeof p, "/proc/%s/fd", e->d_name);
+        DIR *fd = opendir(p);
+        struct dirent *f;
+        while (fd && (f = readdir(fd))) {
+            snprintf(p, sizeof p, "/proc/%s/fd/%s", e->d_name, f->d_name);
+            l = readlink(p, link, sizeof link - 1);
+            if (l <= 0) continue;
+            link[l] = 0;
+            if (!strncmp(link, dir, dl)) snprintf(buf + strlen(buf), n - strlen(buf), "%s:%s fd %s\n", e->d_name, comm, link);
+        }
+        if (fd) closedir(fd);
+        snprintf(p, sizeof p, "/proc/%s/maps", e->d_name);
+        FILE *m = fopen(p, "r");
+        char line[512];
+        while (m && fgets(line, sizeof line, m)) {
+            char *path = strchr(line, '/');
+            if (path && !strncmp(path, dir, dl)) snprintf(buf + strlen(buf), n - strlen(buf), "%s:%s map %s", e->d_name, comm, path);
+        }
+        if (m) fclose(m);
+    }
+    closedir(d);
+}
+
+/* Both cards are unmounted before power-off: a FAT volume still mounted keeps its dirty flag, and the next boot finds it "not properly
+ * unmounted". If one cannot be, why is written to the card (onecart-unmount.txt) while it still can be. */
+/* Linux sets a FAT volume's dirty flag while it is mounted and clears it at unmount, but never clears one it found already set (from a
+ * power cut, or a reset during a write): every later boot then warns. Once the volume is cleanly unmounted, the flag is cleared here. */
+static void clear_fat_dirty(const char *dev)
+{
+    unsigned char s[512];
+    int fd = dev[0] ? open(dev, O_RDWR | O_SYNC) : -1;
+    if (fd < 0) return;
+    if (pread(fd, s, sizeof s, 0) == sizeof s && s[510] == 0x55 && s[511] == 0xaa) {
+        int off = !memcmp(s + 82, "FAT32   ", 8) ? 65 : !memcmp(s + 54, "FAT1", 4) ? 37 : -1;   /* the boot sector's state byte */
+        if (off > 0 && (s[off] & 1)) {
+            unsigned char v = s[off] & ~1;
+            if (pwrite(fd, &v, 1, off) == 1) say("%s: dirty flag from an earlier unclean shutdown cleared", dev);
+        }
+    }
+    fsync(fd);
+    close(fd);
+}
+
+static void unmount_cards(void)
+{
+    const char *dirs[] = { "/slot2", "/card" };
+    const char *devs[] = { slot2_dev, card_dev };
+    for (int i = 0; i < 2; i++) {
+        if (!umount(dirs[i])) { clear_fat_dirty(devs[i]); continue; }
+        if (errno == EINVAL) continue;
+        int err = errno;
+        static char holders[4096];
+        list_holders(dirs[i], holders, sizeof holders);
+        say("%s: cannot unmount (%s)\n%s", dirs[i], strerror(err), holders);
+        int f = open("/card/onecart-unmount.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (f >= 0) { dprintf(f, "%s: cannot unmount (%s)\n%s", dirs[i], strerror(err), holders); fsync(f); close(f); }
+    }
 }
 
 static void reset_board(void);
@@ -370,9 +447,12 @@ static void shell(void)
             shell_put(fd, out, arg, size);
         } else if (!strcmp(cmd, "rm")) fprintf(out, unlink(arg) ? "ERR %s\n" : "OK\n", strerror(errno));
         else if (!strcmp(cmd, "mv")) {
-            char to[400] = "";
-            sscanf(line, "%*s %*s %399s", to);
-            fprintf(out, rename(arg, to) ? "ERR %s\n" : "OK\n", strerror(errno));
+            /* mv FROM TO, or mv FROM|TO for names with spaces */
+            char from[400] = "", to[400] = "";
+            const char *bar = strchr(line, '|');
+            if (bar) { sscanf(line, "%*s %399[^|]", from); snprintf(to, sizeof to, "%s", bar + 1); }
+            else { snprintf(from, sizeof from, "%s", arg); sscanf(line, "%*s %*s %399s", to); }
+            fprintf(out, rename(from, to) ? "ERR %s\n" : "OK\n", strerror(errno));
             sync();
         } else if (!strcmp(cmd, "log")) {
             fwrite(logbuf, 1, loglen, out);
@@ -553,8 +633,7 @@ int main(void)
     if (debug) probe_watchdog("at the end");
     save_log("/card");
     sync();
-    umount("/slot2");
-    umount("/card");
+    unmount_cards();
     sync();
     if (debug || restart) reset_board();
     hwwdt_bite();

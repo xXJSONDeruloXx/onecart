@@ -1212,6 +1212,53 @@ static int menu(void)
     }
 }
 
+/* No ROM on either card: a screen that says so until the power button (or a closed lid) switches the handheld off. The USB shell runs
+ * meanwhile, so a ROM can also be put on the card over USB and the handheld restarted into it. */
+static void centered(int y, int k, uint32_t color, const char *s)
+{
+    int w = (int)strlen(s) * 6 * k - k;
+    draw_text(frame_buf, lw, lh, (lw - w) / 2, y, k, color, s);
+}
+
+static void gameless_screen(void)
+{
+    char model[64] = "";
+    char p[300], line[128];
+    snprintf(p, sizeof p, "%s/model.txt", card);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, " model = %63[A-Za-z0-9_-]", model) == 1 || sscanf(line, "model=%63[A-Za-z0-9_-]", model) == 1) break;
+    if (f) fclose(f);
+    memset(frame_buf, 0, sizeof frame_buf);
+    int k = (lw - 40) / (16 * 6);
+    if (k > 6) k = 6;
+    int y = lh / 2 - 7 * k - 20;
+    centered(y, k, 0xffd040, "UTTERLY GAMELESS");
+    y += 7 * k + 30;
+    centered(y, 2, 0xe0e0e8, "Copy a .gba, .gb or .gbc file to the CART drive");
+    centered(y + 24, 2, 0xe0e0e8, "and power on again.");
+    snprintf(line, sizeof line, "%s%s   power button: off", model[0] ? "model " : "", model);
+    centered(lh - 40, 2, 0x808090, line);
+    blit(frame_buf);
+    input_open();
+    logm("no ROM: showing the gameless screen");
+    for (int off = 0; !off && !stop_requested;) {
+        hwwdt_feed();
+        for (int d = 0; d < in_n; d++) {
+            struct input_event ev[16];
+            ssize_t r;
+            while ((r = read(in_fd[d], ev, sizeof ev)) > 0)
+                for (size_t i = 0; i < (size_t)r / sizeof ev[0]; i++)
+                    if ((ev[i].type == EV_KEY && ev[i].code == KEY_POWER && ev[i].value == 1) ||
+                        (ev[i].type == EV_SW && ev[i].code == SW_LID && ev[i].value == 1)) off = 1;
+        }
+        usleep(50000);
+    }
+    if (logfile) fclose(logfile);
+    sync();
+    exit(restart_requested ? 42 : 0);
+}
+
 /* ---------------------------------------------------------------- main loop */
 
 int main(int argc, char **argv)
@@ -1233,8 +1280,9 @@ int main(int argc, char **argv)
     signal(SIGUSR2, on_menu_signal);
     if (!getenv("ONECART_HEADLESS")) audio_thread_started = !pthread_create(&audio_thread, NULL, audio_start, NULL);
     signal(SIGINT, on_signal);
-    if (find_rom()) { logm("no ROM in %s", gamedir); return 1; }
-    logm("rom %s", rom);
+    int gameless = find_rom() != 0;
+    if (gameless) logm("no ROM in %s", gamedir);
+    else logm("rom %s", rom);
 
     backlight_find();
     backlight_apply();
@@ -1248,6 +1296,10 @@ int main(int argc, char **argv)
     lh = landscape ? fb_w : fb_h;
     if (lw > MAX_W) lw = MAX_W;
     if (lh > MAX_H) lh = MAX_H;
+    if (gameless) {
+        if (headless) { logm("headless: gameless screen drawn"); return 1; }
+        gameless_screen();
+    }
 
     retro_set_environment(environ_cb);
     retro_set_video_refresh(video_cb);
