@@ -19,7 +19,7 @@ One FAT32 partition. Everything that matters sits in its root:
 | `<game>.sav` | its battery save, compatible with other emulators |
 | `<game>.state` | the resume state (mGBA format) |
 | `<game>.state.1` | the manual save slot (Menu+Select / Menu+Start) |
-| `onecart.ini` | settings: picture rotation and scaling, fast-forward speed, rewind length, autosave interval, volume, brightness |
+| `onecart.ini` | settings: picture rotation, scaling, filter, colours and ghosting, fast-forward speed, rewind length, autosave interval, volume, brightness |
 | `boot/`, `extlinux/` | the firmware |
 
 ### A second cartridge in slot 2
@@ -34,7 +34,13 @@ its card-detect switch is read directly.
 A tap on **Menu** pauses the game under a small menu:
 
 - **Info:** the battery level and how long you have played.
-- **Rows:** resume, save or load the manual slot, volume, brightness, fast-forward speed, picture (fill or sharp whole-number scaling), reset the game, save and power off.
+- **Rows:** resume, save or load the manual slot, volume, brightness, fast-forward speed, reset the game, save and power off, and the
+  picture:
+  - **Picture:** sharp (whole-number scale), fill (as large as fits, keeping the shape) or stretch (the whole screen).
+  - **Filter:** none, scanlines or LCD grid (even with the sharp picture).
+  - **Colors:** as the game draws them, or the GBA screen's (mGBA's colour correction).
+  - **Ghosting:** off, simple, smart or LCD (mGBA's interframe blending). Some games rely on it for transparency effects, such as F-Zero
+    and the Boktai series.
 - **Navigation:** D-pad up and down picks a row, left and right change a value, A chooses, B or Menu goes back.
 
 Changes are kept in `onecart.ini`.
@@ -54,6 +60,11 @@ Held with another button, Menu is a modifier instead:
 | Menu + Start | load the manual slot |
 | Menu + X (hold 1 s) | reset the game (L2 rewinds out of an accidental reset) |
 | Select held while powering on | start from the battery save, skipping the resume state (a way out of a state that soft-locks) |
+
+## When no card holds a game
+
+The handheld shows "Utterly Gameless" with what to do, until the power button switches it off. Copy a `.gba`, `.gb` or `.gbc` file to the
+`CART` drive and power on again.
 
 ## Installing
 
