@@ -54,6 +54,12 @@ if [ ! -f $K/linux/.onecart-configured ]; then
   touch $K/linux/.onecart-configured
 fi
 
+# OneCart's own kernel changes, each applied once to the kept tree
+for p in /w/kernel/fbdev-absolute-pan.patch; do
+  mark=$K/linux/.onecart-$(basename $p .patch)
+  [ -f $mark ] || { step "patch $(basename $p)"; patch -d $K/linux -p1 -s --no-backup-if-mismatch < $p; touch $mark; }
+done
+
 # bump when the options below change
 CONFIG_REV=8
 if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then

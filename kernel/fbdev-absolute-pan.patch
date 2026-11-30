@@ -1,0 +1,49 @@
+fbdev panning sets the display's offset to the one asked for, instead of moving it by the difference from the last one.
+
+A display probe (a hotplug event, including the one held back while the first mode set is still running at boot) puts every modeset
+back at offset 0 without touching fb_info's var offsets. Panned by differences, every later pan then lands a page off, or outside
+the buffer (-ENOSPC from drm_atomic_plane_check). Set outright, the next pan corrects it. OneCart has a single display, so the
+per-CRTC offsets of a tiled set-up do not apply.
+
+--- a/drivers/gpu/drm/drm_fb_helper.c	2026-11-30 15:08:03.986955732 +0000
++++ b/drivers/gpu/drm/drm_fb_helper.c	2026-11-30 15:08:04.002956193 +0000
+@@ -1258,14 +1258,14 @@
+ }
+ EXPORT_SYMBOL(drm_fb_helper_set_par);
+ 
+-static void pan_set(struct drm_fb_helper *fb_helper, int dx, int dy)
++static void pan_set(struct drm_fb_helper *fb_helper, int x, int y)
+ {
+ 	struct drm_mode_set *mode_set;
+ 
+ 	mutex_lock(&fb_helper->client.modeset_mutex);
+ 	drm_client_for_each_modeset(mode_set, &fb_helper->client) {
+-		mode_set->x += dx;
+-		mode_set->y += dy;
++		mode_set->x = x;
++		mode_set->y = y;
+ 	}
+ 	mutex_unlock(&fb_helper->client.modeset_mutex);
+ }
+@@ -1274,18 +1274,16 @@
+ 			      struct fb_info *info)
+ {
+ 	struct drm_fb_helper *fb_helper = info->par;
+-	int ret, dx, dy;
++	int ret;
+ 
+-	dx = var->xoffset - info->var.xoffset;
+-	dy = var->yoffset - info->var.yoffset;
+-	pan_set(fb_helper, dx, dy);
++	pan_set(fb_helper, var->xoffset, var->yoffset);
+ 
+ 	ret = drm_client_modeset_commit_locked(&fb_helper->client);
+ 	if (!ret) {
+ 		info->var.xoffset = var->xoffset;
+ 		info->var.yoffset = var->yoffset;
+ 	} else
+-		pan_set(fb_helper, -dx, -dy);
++		pan_set(fb_helper, info->var.xoffset, info->var.yoffset);
+ 
+ 	return ret;
+ }
