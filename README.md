@@ -1,6 +1,7 @@
 # OneCart
 
-A one-game firmware for the Anbernic RG28XX: the SD card in slot 1 is a cartridge. Power on and you are back in the game where you left
+A one-game firmware for Anbernic's H700 handhelds (RG28XX, RG34XX, RG35XX, RG40XX, RG CubeXX and RG SP families): the SD card in slot 1
+is a cartridge. Power on and you are back in the game where you left
 it, in about two and a half seconds. Power off and it saves exactly where you were.
 
 - Boots straight into the last save state; nothing else ever runs, and a tap on Menu is the only menu.
@@ -56,13 +57,31 @@ Held with another button, Menu is a modifier instead:
 
 ## Installing
 
-1. Write `onecart-rg28xx-<version>.img` (from the release) to a microSD card with balenaEtcher, Raspberry Pi Imager or `dd`.
-2. Copy your own `.gba` ROM into the root of the card (the `CART` drive). To keep your progress from another emulator, copy its `.sav` too,
-   named like the ROM.
-3. Put the card in slot 1 and power on.
+1. Write `onecart-<version>.img` (from the release) to a microSD card with balenaEtcher, Raspberry Pi Imager or `dd`. A few handhelds
+   (some RG35XX 2024 and Plus units) have DDR3 memory instead of DDR4: if the screen stays dark and nothing starts, use
+   `onecart-<version>-ddr3.img` instead.
+2. On the card (the `CART` drive), open `model.txt` and set your model (the RG28XX is the default):
 
-To update, copy the new `boot/` folder and `extlinux/extlinux.conf` from a release image over the ones on the card: saves, states and settings
-stay. With the handheld running and connected over USB, `tools/deploy.sh` does the same from a build.
+   | Handheld | `model=` |
+   |---|---|
+   | RG28XX | `rg28xx` |
+   | RG34XX, RG34XX SP | `rg34xx`, `rg34xx-sp` (or `rg34xx-sp-v2-panel`) |
+   | RG35XX 2024, Plus, H, Pro, SP | `rg35xx-2024`, `rg35xx-plus`, `rg35xx-h`, `rg35xx-pro`, `rg35xx-sp` |
+   | RG40XX H, V | `rg40xx-h`, `rg40xx-v` |
+   | RG CubeXX | `rgcubexx` |
+   | RG SP | `rg-sp` |
+
+   Some of these came with a second kind of screen that nothing outside tells apart (the `-rev6-panel` and `-v2-panel` names in
+   `model.txt`). If the screen stays black or shows garbage, hold power for 10 seconds and try the other name.
+3. Copy your own `.gba` ROM into the root of the card. To keep your progress from another emulator, copy its `.sav` too, named like the ROM.
+4. Put the card in slot 1 and power on.
+
+Tested on the RG28XX; the other models use the same kernel and drivers with their own device trees (from ROCKNIX), and reports are welcome.
+
+To update, copy the new `boot/` and `extlinux/` folders from a release image over the ones on the card: saves, states, settings and
+`model.txt` stay. Cards from before v0.2.0 also need the new boot loader to read `model.txt` (on the RG28XX they work without it): write
+the new image to the card instead, then copy your saves back. With the handheld running and connected over USB, `tools/deploy.sh` updates
+it from a build.
 
 ## Building
 
@@ -71,16 +90,17 @@ patches, the initramfs built in) and the card image:
 
 ```sh
 tools/build.sh                         # out/onecart.img, without a ROM
-SLOT1=1 tools/build.sh                 # with the boot loader at 8 KiB, for slot 1
+SLOT1=1 tools/build.sh                 # the release cards: out/onecart.img (DDR4) and out/onecart-ddr3.img, boot loaders at 8 KiB
 ROM=game.gba tools/build.sh            # with a ROM on it
-uboot/build.sh cart                    # the slot-1 boot loader (TF-A + U-Boot), out/uboot/cart.bin
+uboot/build.sh cart-ddr4               # the slot-1 boot loaders (TF-A + U-Boot): out/uboot/cart-ddr4.bin, and cart-ddr3
 ROM=game.gba tools/test.sh             # runs the frontend headless under qemu: starts, saves at power-off, resumes
 tools/deploy.sh                        # installs the build on a running OneCart over USB and restarts it (state saved first)
 ```
 
 ## How it works
 
-- `uboot/`: TF-A and U-Boot with the RG28XX's LPDDR4 settings. They start the SoC watchdog and boot `extlinux/extlinux.conf` at once.
+- `uboot/`: TF-A and U-Boot with ROCKNIX's H700 memory set-ups (`uboot/h700`). They start the SoC watchdog, read the model from
+  `model.txt` and boot its entry, `extlinux/<model>.conf`, at once.
 - `kernel/`: a trimmed kernel without network, GPU, USB host, modules or a text console, with the initramfs built in.
 - `src/init.c`: PID 1. It finds the card, runs the frontend, and powers off or resets once the card is unmounted.
 - `src/cart.c`: the frontend, built on the libretro mGBA core. It drives the framebuffer, ALSA and evdev directly. It handles the resume state, saves, hotkeys, rewind and the power-off effect.

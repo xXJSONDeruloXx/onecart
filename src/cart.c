@@ -37,7 +37,8 @@
 /* ---------------------------------------------------------------- settings (card's onecart.ini) */
 
 static struct {
-    int rotate;            /* how the framebuffer is turned relative to the landscape picture: 0, 90, 180, 270 */
+    int rotate;            /* how the framebuffer is turned relative to the landscape picture: 0, 90, 180, 270; -1 ("auto"): 270 on a
+                            * portrait panel (RG28XX), else 0 */
     int scale_fill;        /* 1: as large as the panel allows keeping the aspect; 0: largest integer scale */
     int volume;            /* 0..20 */
     int brightness;        /* 0..20 */
@@ -46,7 +47,7 @@ static struct {
     int rewind_every;      /* frames between rewind snapshots */
     int autosave_minutes;  /* resume state written this often as well (crash safety); 0 = only at power off */
     int debug_seconds;     /* > 0: run this long, write a screenshot and the log, save, reboot (for testing without hands) */
-} cfg = { 270, 1, 14, 14, 4, 30, 6, 5, 0 };
+} cfg = { -1, 1, 14, 14, 4, 30, 6, 5, 0 };
 
 static char card[256], gamedir[256], rom[512], sav[512], state[512], logpath[512], ini[512];
 static FILE *logfile;
@@ -376,7 +377,10 @@ static inline uint32_t to_xrgb(const void *src, int i)
 static struct { int kind; int value; double until; } osd;
 enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_TURBO, OSD_RESET };
 
-static uint32_t frame_buf[640 * 480];   /* the landscape picture, before it is turned onto the panel */
+/* the largest landscape picture: the RG CubeXX's 720x720 panel */
+#define MAX_W 720
+#define MAX_H 720
+static uint32_t frame_buf[MAX_W * MAX_H];   /* the landscape picture, before it is turned onto the panel */
 static int lw, lh;                       /* landscape size: the panel's long side across */
 
 static void osd_draw(void)
@@ -415,7 +419,7 @@ static void osd_draw(void)
 /* picture tube switching off at power-off: 1 is the whole picture, 0 a dark screen. Between them the picture squeezes to a bright line, the line to a dot,
  * the dot fades. */
 static double tube = 1;
-static uint32_t tube_buf[640 * 480];
+static uint32_t tube_buf[MAX_W * MAX_H];
 
 static inline uint32_t brighten(uint32_t c, int boost)
 {
@@ -487,7 +491,7 @@ static void present(void)
 static uint32_t src_buf[256 * 224];
 static int src_w, src_h;
 static int pic_w, pic_h, pic_x, pic_y;   /* the scaled picture's size and place in the landscape screen */
-static int xmap[640], ymap[480];
+static int xmap[MAX_W], ymap[MAX_H];
 
 static void layout(void)
 {
@@ -535,6 +539,23 @@ static void draw_direct(void)
     page_done();
 }
 
+/* the same for a landscape panel (rotate 0): panel rows are picture rows */
+static void draw_direct_landscape(void)
+{
+    layout();
+    uint32_t *dst = draw_page();
+    for (int ly = 0; ly < lh; ly++) {
+        uint32_t *d = dst + ly * fb_stride;
+        int py = ly - pic_y;
+        if (py < 0 || py >= pic_h) { memset(d, 0, (size_t)lw * 4); continue; }
+        const uint32_t *row = src_buf + ymap[py] * src_w;
+        for (int x = 0; x < pic_x; x++) d[x] = 0;
+        for (int x = 0; x < pic_w; x++) d[pic_x + x] = row[xmap[x]];
+        for (int x = pic_x + pic_w; x < lw; x++) d[x] = 0;
+    }
+    page_done();
+}
+
 static int shown_once;
 static double first_frame_at;
 
@@ -552,6 +573,7 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
     double p0 = now();
     /* while nothing is drawn over the game, it goes straight to the panel; overlays and effects are composed in frame_buf first */
     if (cfg.rotate == 270 && osd.kind == OSD_NONE && tube >= 1) draw_direct();
+    else if (cfg.rotate == 0 && osd.kind == OSD_NONE && tube >= 1) draw_direct_landscape();
     else { render_frame_buf(); present(); }
     present_ms += (now() - p0) * 1000;
     if (!shown_once) {
@@ -1032,7 +1054,7 @@ static void battery_text(char *out, size_t n)
 
 enum { M_RESUME, M_SAVE, M_LOAD, M_VOLUME, M_BRIGHTNESS, M_FF, M_SCALE, M_RESET, M_POWER, M_COUNT };
 static const int ff_speeds[] = { 2, 3, 4, 6, 8 };
-static uint32_t menu_buf[640 * 480];
+static uint32_t menu_buf[MAX_W * MAX_H];
 
 static void menu_draw(int sel, const char *note)
 {
@@ -1196,11 +1218,12 @@ int main(int argc, char **argv)
     int headless = getenv("ONECART_HEADLESS") ? atoi(getenv("ONECART_HEADLESS")) : 0;
     if (headless) { fb_w = 480; fb_h = 640; fb_stride = 480; fb_pages = 1; fb_mem = calloc(480 * 640, 4); }
     else if (fb_open()) { logm("no framebuffer"); return 1; }
+    if (cfg.rotate < 0) cfg.rotate = fb_h > fb_w ? 270 : 0;
     int landscape = cfg.rotate == 90 || cfg.rotate == 270;
     lw = landscape ? fb_h : fb_w;
     lh = landscape ? fb_w : fb_h;
-    if (lw > 640) lw = 640;
-    if (lh > 480) lh = 480;
+    if (lw > MAX_W) lw = MAX_W;
+    if (lh > MAX_H) lh = MAX_H;
 
     retro_set_environment(environ_cb);
     retro_set_video_refresh(video_cb);
@@ -1260,6 +1283,8 @@ int main(int argc, char **argv)
             ssize_t r;
             while ((r = read(in_fd[d], ev, sizeof ev)) > 0)
                 for (size_t k = 0; k < (size_t)r / sizeof ev[0]; k++) {
+                    /* a closed lid (RG35XX SP) saves and powers off, as the power button does */
+                    if (ev[k].type == EV_SW && ev[k].code == SW_LID && ev[k].value == 1) power_down_pressed = 1;
                     if (ev[k].type != EV_KEY || ev[k].code > KEY_MAX) continue;
                     int code = ev[k].code, down = ev[k].value != 0, press = ev[k].value == 1;
                     held[code] = down;

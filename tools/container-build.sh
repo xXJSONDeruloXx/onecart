@@ -41,46 +41,66 @@ python3 /w/tools/mkcpio.py /w/out/initramfs.cpio /build/init /build/cart
 step "kernel"
 bash /w/kernel/build.sh /w/out/initramfs.cpio
 
-step "card image"
-rm -rf /build/img && mkdir -p /build/img/boot /build/img/extlinux
-cp /w/out/kernel/Image /build/img/boot/Image
-cp /w/out/kernel/rg28xx.dtb /build/img/boot/rg28xx.dtb
-# half the bytes to read from the card; U-Boot decompresses it in a few tens of milliseconds. If it cannot, it boots the plain Image.
+step "card images"
 lz4 -9 -f -q /w/out/kernel/Image /w/out/kernel/Image.lz4
-cp /w/out/kernel/Image.lz4 /build/img/boot/Image.lz4
 APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5 clk_ignore_unused regulator_ignore_unused pd_ignore_unused drm_kms_helper.drm_fbdev_overalloc=300"
 # a debug build shows the kernel on the panel and on the USB serial console, and reboots (to muOS) on failure
 [ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug clk_ignore_unused regulator_ignore_unused pd_ignore_unused drm_kms_helper.drm_fbdev_overalloc=300"
-cat > /build/img/extlinux/extlinux.conf <<EOF
+
+# extlinux/<model>.conf for each handheld: the cartridge boot loader picks one by model.txt. extlinux.conf is the RG28XX's, for boot loaders
+# from before model.txt and for a model with no entry.
+# The LZ4 kernel is half the bytes to read from the card and U-Boot decompresses it in a few tens of milliseconds; if it cannot, the plain one.
+boot_entries() {   # <dir> <model>
+  cat > "$1" <<EOF
 TIMEOUT 0
 DEFAULT fast
 LABEL fast
   LINUX /boot/Image.lz4
-  FDT /boot/rg28xx.dtb
+  FDT /boot/dtb/$2.dtb
   APPEND $APPEND onecart.boot=lz4
 LABEL onecart
   LINUX /boot/Image
-  FDT /boot/rg28xx.dtb
+  FDT /boot/dtb/$2.dtb
   APPEND $APPEND onecart.boot=plain
 EOF
-cp /build/img/extlinux/extlinux.conf /w/out/extlinux.conf
-cp /w/card/* /build/img/ 2>/dev/null || true
-[ -n "${DEBUG_SECONDS:-}" ] && sed -i "s/^debug_seconds = .*/debug_seconds = $DEBUG_SECONDS/" /build/img/onecart.ini
-[ -f /w/out/rom.gba ] && cp /w/out/rom.gba "/build/img/${ROM_NAME:-game.gba}"
-# one FAT32 partition from 16 MiB (U-Boot lives in the gap before it on a slot-1 card)
-IMG=/w/out/onecart.img
-PART_MB=$(( $(du -sm /build/img | cut -f1) + 64 ))
-[ $PART_MB -lt 80 ] && PART_MB=80
-rm -f $IMG /build/part.img
-truncate -s $(( (16 + PART_MB) * 1024 * 1024 )) $IMG
-echo "16MiB,${PART_MB}MiB,c,*" | sfdisk -q --label dos $IMG
-truncate -s $(( PART_MB * 1024 * 1024 )) /build/part.img
-mkfs.vfat -F 32 -n CART /build/part.img >/dev/null
-export MTOOLS_SKIP_CHECK=1
-mcopy -s -i /build/part.img /build/img/* ::/
-dd if=/build/part.img of=$IMG bs=1M seek=16 conv=notrunc status=none
-# the final slot-1 card (SLOT1=1): the cartridge boot loader at 8 KiB, where the boot ROM looks for it. Left out of development images, which
-# go on the slot-2 card: the boot ROM can boot from that slot too when slot 1 fails, and must then find nothing there
-[ -n "${SLOT1:-}" ] && dd if=/w/out/uboot/cart.bin of=$IMG bs=1024 seek=8 conv=notrunc status=none
-rm -rf /build/img /build/part.img
-mdir -i $IMG@@16M ::/ | tail -n +4
+}
+
+# card_image <out.img> <dtb dir> <boot loader or "">
+card_image() {
+  local IMG=$1 DTB=$2 UBOOT=$3
+  rm -rf /build/img && mkdir -p /build/img/boot/dtb /build/img/extlinux
+  cp /w/out/kernel/Image /w/out/kernel/Image.lz4 /build/img/boot/
+  cp $DTB/*.dtb /build/img/boot/dtb/
+  for d in $DTB/*.dtb; do boot_entries /build/img/extlinux/$(basename $d .dtb).conf $(basename $d .dtb); done
+  boot_entries /build/img/extlinux/extlinux.conf rg28xx
+  cp /w/card/* /build/img/ 2>/dev/null || true
+  [ -n "${DEBUG_SECONDS:-}" ] && sed -i "s/^debug_seconds = .*/debug_seconds = $DEBUG_SECONDS/" /build/img/onecart.ini
+  [ -f /w/out/rom.gba ] && cp /w/out/rom.gba "/build/img/${ROM_NAME:-game.gba}"
+  # one FAT32 partition from 16 MiB (U-Boot lives in the gap before it on a slot-1 card)
+  local PART_MB=$(( $(du -sm /build/img | cut -f1) + 64 ))
+  [ $PART_MB -lt 80 ] && PART_MB=80
+  rm -f $IMG /build/part.img
+  truncate -s $(( (16 + PART_MB) * 1024 * 1024 )) $IMG
+  echo "16MiB,${PART_MB}MiB,c,*" | sfdisk -q --label dos $IMG
+  truncate -s $(( PART_MB * 1024 * 1024 )) /build/part.img
+  mkfs.vfat -F 32 -n CART /build/part.img >/dev/null
+  export MTOOLS_SKIP_CHECK=1
+  mcopy -s -i /build/part.img /build/img/* ::/
+  dd if=/build/part.img of=$IMG bs=1M seek=16 conv=notrunc status=none
+  # the cartridge boot loader at 8 KiB, where the boot ROM looks for it. Left out of development images, which go on the slot-2 card: the
+  # boot ROM can boot from that slot too when slot 1 fails, and must then find nothing there
+  [ -n "$UBOOT" ] && dd if=$UBOOT of=$IMG bs=1024 seek=8 conv=notrunc status=none
+  rm -rf /build/img /build/part.img
+  echo "$IMG:"; mdir -i $IMG@@16M ::/ | tail -n +4
+}
+
+cp /w/out/kernel/dtb/rg28xx.dtb /w/out/kernel/rg28xx.dtb
+boot_entries /w/out/extlinux.conf rg28xx
+mkdir -p /w/out/extlinux && for d in /w/out/kernel/dtb/*.dtb; do boot_entries /w/out/extlinux/$(basename $d .dtb).conf $(basename $d .dtb); done
+# SLOT1=1: the final slot-1 cards with their boot loaders, one for DDR4 handhelds (most) and one for DDR3 ones
+if [ -n "${SLOT1:-}" ]; then
+  card_image /w/out/onecart.img /w/out/kernel/dtb /w/out/uboot/cart-ddr4.bin
+  card_image /w/out/onecart-ddr3.img /w/out/kernel/dtb-ddr3 /w/out/uboot/cart-ddr3.bin
+else
+  card_image /w/out/onecart.img /w/out/kernel/dtb ""
+fi

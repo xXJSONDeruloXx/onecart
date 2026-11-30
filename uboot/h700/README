@@ -1,0 +1,4 @@
+U-Boot configuration for every Allwinner H700 handheld from Anbernic (RG28XX, RG34XX, RG35XX, RG40XX, RG CubeXX, RG SP families), from
+ROCKNIX (https://github.com/ROCKNIX/distribution, projects/ROCKNIX/devices/H700/packages/u-boot-DDR{3,4}, commit e1ccfe5, GPL-2.0):
+DDR4 and DDR3 memory set-ups (the two kinds these boards came with), their DRAM driver patch, and the AXP717 patch that keeps a handheld
+off when only a charger is plugged in. uboot/build.sh cart-ddr4 / cart-ddr3 builds them with uboot/cart.config.

@@ -254,10 +254,45 @@ static int read_exact(int fd, char *buf, size_t n)
     return 0;
 }
 
+/* bootloader PATH: the boot loader in PATH (a u-boot-sunxi-with-spl.bin) written to the slot-1 card at 8 KiB, where the boot ROM reads it.
+ * The one there is saved first as boot/bootloader-backup.bin; what was written is read back and compared. It must end before the first
+ * partition (16 MiB on OneCart cards). */
+static void bootloader_write(FILE *out, const char *path)
+{
+    char dev[32];
+    if (slot_dev(SLOT1, dev, sizeof dev)) { fprintf(out, "ERR no slot-1 card\n"); return; }
+    dev[strlen(dev) - 2] = 0;   /* the card, not its partition */
+    int f = open(path, O_RDONLY);
+    struct stat st;
+    if (f < 0 || fstat(f, &st)) { fprintf(out, "ERR %s: %s\n", path, strerror(errno)); if (f >= 0) close(f); return; }
+    size_t n = st.st_size;
+    if (n < 32768 || n > 8 * 1024 * 1024) { fprintf(out, "ERR %s: %zu bytes is not a boot loader\n", path, n); close(f); return; }
+    char *img = malloc(n), *old = malloc(n), *back = malloc(n);
+    int d = -1;
+    if (!img || !old || !back || read(f, img, n) != (ssize_t)n) { fprintf(out, "ERR reading %s\n", path); goto done; }
+    if (memcmp(img + 4, "eGON.BT0", 8)) { fprintf(out, "ERR %s has no boot ROM header (eGON.BT0)\n", path); goto done; }
+    d = open(dev, O_RDWR | O_SYNC);
+    if (d < 0 || pread(d, old, n, 8192) != (ssize_t)n) { fprintf(out, "ERR %s: %s\n", dev, strerror(errno)); goto done; }
+    int b = open("/card/boot/bootloader-backup.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (b < 0 || write(b, old, n) != (ssize_t)n || fsync(b)) { fprintf(out, "ERR saving the old boot loader\n"); if (b >= 0) close(b); goto done; }
+    close(b);
+    if (pwrite(d, img, n, 8192) != (ssize_t)n || fsync(d)) { fprintf(out, "ERR writing %s: %s\n", dev, strerror(errno)); goto done; }
+    posix_fadvise(d, 8192, n, POSIX_FADV_DONTNEED);
+    if (pread(d, back, n, 8192) != (ssize_t)n || memcmp(back, img, n)) { fprintf(out, "ERR read back differs\n"); goto done; }
+    fprintf(out, "OK %zu bytes at 8 KiB of %s (old one in /card/boot/bootloader-backup.bin)\n", n, dev);
+done:
+    if (d >= 0) close(d);
+    close(f);
+    free(img); free(old); free(back);
+}
+
 /* put PATH SIZE, then SIZE raw bytes: written next to PATH, flushed, then renamed over it (a cut transfer leaves the old file) */
 static void shell_put(int fd, FILE *out, const char *path, size_t size)
 {
     char tmp[600];
+    /* the folders on the way are made as needed */
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (char *s = strchr(tmp + 1, '/'); s; s = strchr(s + 1, '/')) { *s = 0; mkdir(tmp, 0755); *s = '/'; }
     snprintf(tmp, sizeof tmp, "%s.upload", path);
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     static char buf[1 << 16];
@@ -390,6 +425,7 @@ static void shell(void)
             }
             if (k >= 0) close(k);
         }
+        else if (!strcmp(cmd, "bootloader")) bootloader_write(out, arg);
         else if (!strcmp(cmd, "menu")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR2) ? "OK\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "restart")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR1) ? "OK saving and restarting\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }

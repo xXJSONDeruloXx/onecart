@@ -51,20 +51,19 @@ if [ ! -f $K/linux/.onecart-configured ]; then
   cp $K/joypad/rocknix-singleadc-joypad.c $K/joypad/rocknix-joypad.h $K/linux/drivers/input/joystick/
   echo 'obj-y += rocknix-singleadc-joypad.o' >> $K/linux/drivers/input/joystick/Makefile
 
-  step "panel firmware"
-  mkdir -p $K/linux/external-firmware/panels
-  cp -L $FW/panels/anbernic,rg28xx-panel.panel $K/linux/external-firmware/panels/
   touch $K/linux/.onecart-configured
 fi
 
 # bump when the options below change
-CONFIG_REV=7
+CONFIG_REV=8
 if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
   step "configuration"
   cd $K/linux
   cp $RK/devices/H700/linux/linux.aarch64.conf .config
   scripts/config --set-str CONFIG_INITRAMFS_SOURCE /w/out/initramfs.cpio
-  scripts/config --set-str CONFIG_EXTRA_FIRMWARE "panels/anbernic,rg28xx-panel.panel"
+  # every H700 handheld's panel: the device tree picks one by name
+  rm -rf external-firmware && mkdir -p external-firmware/panels && cp -L $FW/panels/*.panel external-firmware/panels/
+  scripts/config --set-str CONFIG_EXTRA_FIRMWARE "$(cd external-firmware && ls panels/*.panel | xargs)"
   scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR external-firmware
   scripts/config --set-str CONFIG_DEFAULT_HOSTNAME onecart
   scripts/config --set-str CONFIG_LOCALVERSION "-onecart"
@@ -92,10 +91,23 @@ fi
 cd $K/linux
 [ -f "$CPIO" ] && [ "$CPIO" != /w/out/initramfs.cpio ] && cp "$CPIO" /w/out/initramfs.cpio
 step "build"
-DTC_FLAGS=-@ make "${M[@]}" -j"$(nproc)" Image allwinner/sun50i-h700-anbernic-rg28xx.dtb >/tmp/kbuild.log 2>&1 || { tail -40 /tmp/kbuild.log; exit 1; }
+DTBS=$(cd arch/arm64/boot/dts && ls allwinner/sun50i-h700-anbernic-*.dts | sed 's/\.dts$/.dtb/')
+DTC_FLAGS=-@ make "${M[@]}" -j"$(nproc)" Image $DTBS >/tmp/kbuild.log 2>&1 || { tail -40 /tmp/kbuild.log; exit 1; }
 cp arch/arm64/boot/Image /w/out/kernel/Image
-cp arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dtb /w/out/kernel/rg28xx.dtb
-# the Wi-Fi slot is never used and its probe holds up init by ~150 ms
-fdtput -t s /w/out/kernel/rg28xx.dtb /soc/mmc@4021000 status disabled
+# one device tree per handheld, named by model (rg35xx-plus, rg40xx-h-v2-panel, ...): dtb/ for DDR4 boards, dtb-ddr3/ for DDR3 ones, whose
+# memory runs at 1.2 V (ROCKNIX's rg35xx-2024-ddr3 overlay)
+rm -rf /w/out/kernel/dtb /w/out/kernel/dtb-ddr3 && mkdir -p /w/out/kernel/dtb /w/out/kernel/dtb-ddr3
+for f in $DTBS; do
+  model=$(basename $f .dtb | sed 's/^sun50i-h700-anbernic-//')
+  d=/w/out/kernel/dtb/$model.dtb
+  cp arch/arm64/boot/dts/$f $d
+  # the Wi-Fi slot is never used and its probe holds up init by ~150 ms
+  fdtput -t s $d /soc/mmc@4021000 status disabled
+  cp $d /w/out/kernel/dtb-ddr3/$model.dtb
+  dcdc3=$(fdtget -t s $d /__symbols__ reg_dcdc3)
+  fdtput -t u /w/out/kernel/dtb-ddr3/$model.dtb $dcdc3 regulator-min-microvolt 1200000
+  fdtput -t u /w/out/kernel/dtb-ddr3/$model.dtb $dcdc3 regulator-max-microvolt 1200000
+done
+cp /w/out/kernel/dtb/rg28xx.dtb /w/out/kernel/rg28xx.dtb
 cp .config /w/out/kernel/config
 ls -l /w/out/kernel/
