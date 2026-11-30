@@ -7,6 +7,7 @@ it, in about two and a half seconds. Power off and it saves exactly where you we
 - Boots straight into the last save state; nothing else ever runs, and a tap on Menu is the only menu.
 - The power button saves the state (from the moment it was pressed) and switches off with a picture-tube effect.
 - The battery save (`.sav`) is written as soon as the game changes it, and the state every few minutes, so a flat battery loses little.
+  A write the card refuses is tried again and never replaces the old file; the menu says so while saving fails.
 - Volume and brightness are remembered.
 
 ## The card
@@ -105,7 +106,10 @@ SLOT1=1 tools/build.sh                 # the release cards: out/onecart.img (DDR
 tools/release.sh v0.2.4                # the release files in out/rel: images, update zips and SHA256SUMS, named to sort well on GitHub
 ROM=game.gba tools/build.sh            # with a ROM on it
 uboot/build.sh cart-ddr4               # the slot-1 boot loaders (TF-A + U-Boot): out/uboot/cart-ddr4.bin, and cart-ddr3
-ROM=game.gba tools/test.sh             # runs the frontend headless under qemu: starts, saves at power-off, resumes
+ONLY=userspace tools/build.sh          # only the frontend and init (out/cart, out/init): a minute instead of the kernel's build
+tools/unit-test.sh                     # unit tests for card writes, finding the game and onecart.ini (sanitizers on)
+tools/test.sh                          # runs the frontend headless under qemu: power cycles, corrupted and unwritable saves, a bad
+                                       # onecart.ini, no game, slot 2 (a generated test program; ROM=game.gba for a real game)
 tools/deploy.sh                        # installs the build on a running OneCart over USB and restarts it (state saved first)
 ```
 
@@ -115,9 +119,15 @@ tools/deploy.sh                        # installs the build on a running OneCart
   `model.txt` and boot its entry, `extlinux/<model>.conf`, at once.
 - `kernel/`: a trimmed kernel without network, GPU, USB host, modules or a text console, with the initramfs built in.
 - `src/init.c`: PID 1. It finds the card, runs the frontend, and powers off or resets once the card is unmounted.
-- `src/cart.c`: the frontend, built on the libretro mGBA core. It drives the framebuffer, ALSA and evdev directly. It handles the resume state, saves, hotkeys, rewind and the power-off effect.
-- `src/hwwdt.h`: the watchdog. Only OneCart feeds it, so any hang restarts the handheld.
-- Maintenance: over USB, the handheld offers a serial console (g_serial) with a small command shell (`tools/oc.py`). With it, a running cartridge can be inspected and its files replaced without opening the card slot.
+- `src/maintenance.c`: over USB, the handheld offers a serial console (g_serial) with a small command shell (`tools/oc.py`). With it, a
+  running cartridge can be inspected and its files replaced without opening the card slot. `usb_shell = 0` in `onecart.ini` turns it off.
+- The frontend, built on the libretro mGBA core, drives the framebuffer, ALSA and evdev directly:
+  - `src/cart.c`: the session: start, the game loop (input, frames, pacing, background saves) and the save at power-off.
+  - `src/video.c`: the framebuffer, triple-buffered with a flipper thread, scaling, filters, overlays and the power-off effect.
+  - `src/audio.c`: the sound card, resampled to the panel's pace. `src/input.c`: buttons, hold-to-repeat and the game's joypad.
+  - `src/menu.c`: the menu and the gameless screen. `src/saves.c`: states, the battery save, the background writer and rewind.
+  - `src/settings.c`, `src/storage.c`: `onecart.ini` and crash-safe card writes (temporary file, flush, rename), unit-tested in `tests/`.
+- `src/hwwdt.c`: the watchdog. Only OneCart feeds it, so any hang restarts the handheld.
 
 ## Developing without touching the handheld
 
