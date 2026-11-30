@@ -688,6 +688,9 @@ static volatile sig_atomic_t stop_requested;
 /* SIGTERM: save and power off; SIGUSR1: save and start again (the maintenance shell's restart, after an update) */
 static volatile sig_atomic_t restart_requested;
 static void on_signal(int s) { if (s == SIGUSR1) restart_requested = 1; stop_requested = 1; }
+/* SIGUSR2: open or close the menu (the maintenance shell's "menu", for checking it remotely) */
+static volatile sig_atomic_t menu_signal;
+static void on_menu_signal(int s) { (void)s; menu_signal = 1; }
 
 static void finish(int how)
 {
@@ -825,7 +828,7 @@ static int menu(void)
     double drawn = now();
     for (;;) {
         hwwdt_feed();
-        if (stop_requested) return 0;
+        if (stop_requested || menu_signal) { menu_signal = 0; return 0; }
         struct pollfd pf[MAX_DEV];
         for (int d = 0; d < in_n; d++) pf[d] = (struct pollfd){ in_fd[d], POLLIN, 0 };
         poll(pf, in_n, 250);
@@ -915,6 +918,7 @@ int main(int argc, char **argv)
     read_ini();
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);
+    signal(SIGUSR2, on_menu_signal);
     signal(SIGCHLD, SIG_IGN);  /* background card writes reap themselves */
     signal(SIGINT, on_signal);
     if (find_rom()) { logm("no ROM in %s", card); return 1; }
@@ -1032,6 +1036,7 @@ int main(int argc, char **argv)
             screenshot(getenv("ONECART_MENU_SHOT"));
         }
         if (power_down_pressed || (headless && (int)frame_no >= headless)) finish(RB_POWER_OFF);
+        if (menu_signal) { menu_signal = 0; open_menu = 1; }
         if (open_menu) {
             open_menu = 0;
             if (menu()) finish(RB_POWER_OFF);

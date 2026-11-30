@@ -188,7 +188,7 @@ static void shell_put(int fd, FILE *out, const char *path, size_t size)
 
 /* a command line on the USB serial console (tools/oc.py on the PC): a running OneCart can be inspected, updated and reset without hands
  * or a second system. Started after the game, so it costs no boot time.
- *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | restart (save first) | reset
+ *   r ADDR [N] | w ADDR VAL | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | probe | menu | restart (save first) | reset
  *   | hold | release */
 static void shell(void)
 {
@@ -260,6 +260,7 @@ static void shell(void)
             fprintf(out, "probe %d\n", ok);
         } else if (!strcmp(cmd, "hold")) { close(open("/hold", O_CREAT | O_WRONLY, 0644)); fprintf(out, "OK holding\n"); }
         else if (!strcmp(cmd, "release")) { unlink("/hold"); fprintf(out, "OK released\n"); }
+        else if (!strcmp(cmd, "menu")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR2) ? "OK\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "restart")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR1) ? "OK saving and restarting\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }
         else if (!strcmp(cmd, "reboot")) { fprintf(out, "OK\n"); sync(); hwwdt_bite(); reboot(RB_AUTOBOOT); }
