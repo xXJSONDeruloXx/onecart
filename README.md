@@ -89,10 +89,10 @@ The handheld shows "Utterly Gameless" with what to do, until the power button sw
 
 Tested on the RG28XX and RG40XX-H; the other models use the same kernel and drivers with their own device trees (from ROCKNIX), and reports are welcome.
 
-To update, copy the new `boot/` and `extlinux/` folders from a release image over the ones on the card: saves, states, settings and
-`model.txt` stay. Cards from before v0.2.0 also need the new boot loader to read `model.txt` (on the RG28XX they work without it): write
-the new image to the card instead, then copy your saves back. With the handheld running and connected over USB, `tools/deploy.sh` updates
-it from a build.
+To update a card already in use, download the release's `onecart-<version>-update.zip` (`-ddr3-update.zip` for a DDR3 card) and extract
+it onto the `CART` drive, replacing the files: only `boot/` and `extlinux/` change, and the game, saves, settings and `model.txt` stay.
+Cards from before v0.2.0 need the new image written instead (the boot loader changed); copy the saves back afterwards. With the handheld
+running and connected over USB, `tools/deploy.sh` updates it from a build.
 
 ## Building
 

@@ -90,6 +90,8 @@ card_image() {
   # the cartridge boot loader at 8 KiB, where the boot ROM looks for it. Left out of development images, which go on the slot-2 card: the
   # boot ROM can boot from that slot too when slot 1 fails, and must then find nothing there
   [ -n "$UBOOT" ] && dd if=$UBOOT of=$IMG bs=1024 seek=8 conv=notrunc status=none
+  # the update for a card already in use: boot/ and extlinux/ only, extracted over the CART drive (saves, settings and model.txt stay)
+  python3 /w/tools/mkupdate.py /build/img ${IMG%.img}-update.zip
   rm -rf /build/img /build/part.img
   echo "$IMG:"; mdir -i $IMG@@16M ::/ | tail -n +4
 }
