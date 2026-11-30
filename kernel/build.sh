@@ -4,6 +4,7 @@
 #  - the pad driver (rocknix-singleadc-joypad) built in instead of a module
 #  - the sunxi watchdog driver left out: it stops the watchdog U-Boot starts; OneCart feeds the watchdog itself (src/hwwdt.h)
 #  - a USB serial console (g_serial, ttyGS0): the kernel's messages reach the PC while developing
+#  - no framebuffer console or logo: the panel shows nothing until the game
 # Runs inside the container started by tools/build.sh; the tree is kept in the onecart-kernel volume, so a changed initramfs only relinks.
 #   kernel/build.sh <initramfs.cpio>     -> /w/out/kernel/{Image,rg28xx.dtb}
 set -euo pipefail
@@ -15,6 +16,7 @@ JOYPAD_COMMIT=005033d1ddd8746c771f2c81f1174f2d892541c9
 JOYPAD_SHA256=7a9a90d9d25d48384771bf8fe7cfb53bba708b64aa4e56d44e71205a8bcc699a
 FW=/rocknix/overlay/usr/lib/kernel-overlays/base/lib/firmware
 K=/kbuild
+RK=$K/rocknix/projects/ROCKNIX
 M=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
 step() { echo "== $(date +%H:%M:%S) $*"; }
 mkdir -p $K /w/out/kernel
@@ -29,7 +31,6 @@ if [ ! -f $K/linux/.onecart-configured ]; then
   [ -d $K/rocknix/.git ] || git clone -q --filter=blob:none --no-checkout https://github.com/ROCKNIX/distribution $K/rocknix
   git -C $K/rocknix sparse-checkout set --no-cone /projects/ROCKNIX/packages/linux/patches /projects/ROCKNIX/devices/H700/patches/linux /projects/ROCKNIX/devices/H700/linux
   git -C $K/rocknix checkout -q $ROCKNIX_COMMIT
-  RK=$K/rocknix/projects/ROCKNIX
   for dir in $RK/packages/linux/patches/mainline $RK/packages/linux/patches/default $RK/packages/linux/patches/$KVER $RK/devices/H700/patches/linux; do
     [ -d "$dir" ] || continue
     for p in $(ls "$dir"/*.patch 2>/dev/null | sort); do
@@ -53,7 +54,12 @@ if [ ! -f $K/linux/.onecart-configured ]; then
   step "panel firmware"
   mkdir -p $K/linux/external-firmware/panels
   cp -L $FW/panels/anbernic,rg28xx-panel.panel $K/linux/external-firmware/panels/
+  touch $K/linux/.onecart-configured
+fi
 
+# bump when the options below change
+CONFIG_REV=2
+if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
   step "configuration"
   cd $K/linux
   cp $RK/devices/H700/linux/linux.aarch64.conf .config
@@ -64,10 +70,12 @@ if [ ! -f $K/linux/.onecart-configured ]; then
   scripts/config --set-str CONFIG_LOCALVERSION "-onecart"
   scripts/config -d CONFIG_SUNXI_WATCHDOG
   scripts/config -e CONFIG_USB_G_SERIAL -e CONFIG_U_SERIAL_CONSOLE
+  # nothing but the game ever reaches the panel: no text console, no logo
+  scripts/config -d CONFIG_FRAMEBUFFER_CONSOLE -d CONFIG_LOGO
   make "${M[@]}" olddefconfig </dev/null >/dev/null
   for opt in USB_G_SERIAL U_SERIAL_CONSOLE; do grep -E "^CONFIG_$opt=y" .config || { echo "CONFIG_$opt did not stick"; grep -E "CONFIG_$opt" .config; exit 1; }; done
-  grep -q '^CONFIG_SUNXI_WATCHDOG=y' .config && { echo "the watchdog driver is still in"; exit 1; }
-  touch .onecart-configured
+  for opt in SUNXI_WATCHDOG FRAMEBUFFER_CONSOLE; do grep -q "^CONFIG_$opt=y" .config && { echo "CONFIG_$opt is still in"; exit 1; }; done
+  echo $CONFIG_REV > .onecart-config-rev
 fi
 
 cd $K/linux

@@ -224,7 +224,8 @@ static inline uint32_t to_xrgb(const void *src, int i)
 
 /* overlay drawn over the picture: a level bar (volume, brightness) or a mark (fast-forward, rewind, saved) */
 static struct { int kind; int value; double until; } osd;
-enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_TURBO };
+enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_TURBO, OSD_RESET };
+static int osd_shown;   /* an overlay was drawn: its pixels are cleared once it is over (the letterbox is not redrawn by the game) */
 
 static uint32_t frame_buf[640 * 480];   /* the landscape picture, before it is turned onto the panel */
 static int lw, lh;                       /* landscape size: the panel's long side across */
@@ -232,6 +233,7 @@ static int lw, lh;                       /* landscape size: the panel's long sid
 static void osd_draw(void)
 {
     if (osd.kind == OSD_NONE || now() > osd.until) { osd.kind = OSD_NONE; return; }
+    osd_shown = 1;
     int bx = 20, by = 20;
     switch (osd.kind) {
     case OSD_VOLUME: case OSD_BRIGHTNESS: {
@@ -253,8 +255,8 @@ static void osd_draw(void)
             }
         break;
     }
-    case OSD_SAVED: case OSD_LOADED: case OSD_TURBO: {
-        uint32_t col = osd.kind == OSD_SAVED ? 0x40d060 : osd.kind == OSD_LOADED ? 0x40a0ff : 0xff6040;
+    case OSD_SAVED: case OSD_LOADED: case OSD_TURBO: case OSD_RESET: {
+        uint32_t col = osd.kind == OSD_SAVED ? 0x40d060 : osd.kind == OSD_LOADED ? 0x40a0ff : osd.kind == OSD_RESET ? 0xffffff : 0xff6040;
         for (int y = 0; y < 16; y++)
             for (int x = 0; x < 16; x++) frame_buf[(by + y) * lw + bx + x] = col;
         break;
@@ -307,6 +309,11 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
     int ox = (lw - sw) / 2, oy = (lh - sh) / 2;
     static int cleared_w, cleared_h;
     if (cleared_w != sw || cleared_h != sh) { memset(frame_buf, 0, sizeof frame_buf); cleared_w = sw; cleared_h = sh; }
+    /* the overlay is over: wipe its area before the game draws, so the letterbox part does not stay */
+    if (osd_shown && osd.kind == OSD_NONE) {
+        for (int y = 20; y < 48 && y < lh; y++) memset(frame_buf + y * lw + 20, 0, 250 * 4);
+        osd_shown = 0;
+    }
     /* nearest neighbour; source column per destination column computed once per frame */
     static int xmap[640];
     for (int x = 0; x < sw; x++) xmap[x] = x * width / sw;
@@ -432,6 +439,11 @@ static void input_open(void)
         char name[128] = "";
         ioctl(fd, EVIOCGNAME(sizeof name), name);
         logm("input %s: %s", p, name);
+        /* buttons already down (held through power-on) */
+        uint8_t bits[(KEY_MAX + 8) / 8] = { 0 };
+        if (ioctl(fd, EVIOCGKEY(sizeof bits), bits) >= 0)
+            for (int k = 0; k <= KEY_MAX; k++)
+                if (bits[k / 8] & (1 << (k % 8))) held[k] = 1;
         in_fd[in_n++] = fd;
     }
 }
@@ -664,13 +676,15 @@ int main(int argc, char **argv)
     hwwdt_feed();
     load_sram();
     state_size = retro_serialize_size();
-    int resumed = load_state(state) == 0;
-    logm("%s", resumed ? "resumed" : "fresh start");
+    input_open();
+    /* Select held at power-on starts the game from its battery save, skipping the state (a way out of a state that soft-locks) */
+    int skip_state = held[BTN_SELECT];
+    int resumed = !skip_state && load_state(state) == 0;
+    logm("%s", resumed ? "resumed" : skip_state ? "Select held: started without the state" : "fresh start");
 
     hwwdt_feed();
     mixer_setup();
     audio_open();
-    input_open();
     rewind_init();
 
     double last_autosave = now(), last_sram = now();
@@ -679,6 +693,7 @@ int main(int argc, char **argv)
     uint8_t *sram_copy = sram_n ? malloc(sram_n) : NULL;
     if (sram_copy) memcpy(sram_copy, sram, sram_n);
     int rewinding = 0, ff_toggle = 0, power_down_pressed = 0;
+    double reset_since = 0;
 
     while (!stop_requested) {
         hwwdt_feed();
@@ -693,7 +708,12 @@ int main(int argc, char **argv)
                     held[code] = down;
                     if (code == KEY_POWER && press) power_down_pressed = 1;
                     if (!press) continue;
-                    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
+                    if ((code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) && held[BTN_MODE]) {
+                        cfg.brightness += code == KEY_VOLUMEUP ? 1 : -1;
+                        cfg.brightness = cfg.brightness < 1 ? 1 : cfg.brightness > 20 ? 20 : cfg.brightness;
+                        backlight_apply();
+                        osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2;
+                    } else if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
                         cfg.volume += code == KEY_VOLUMEUP ? 1 : -1;
                         cfg.volume = cfg.volume < 0 ? 0 : cfg.volume > 20 ? 20 : cfg.volume;
                         osd.kind = OSD_VOLUME; osd.value = cfg.volume; osd.until = now() + 1.2;
@@ -716,6 +736,17 @@ int main(int argc, char **argv)
                 }
         }
         if (power_down_pressed) finish(RB_POWER_OFF);
+
+        /* Menu+X held for a second: reset the game (the state on the card stays until the next save) */
+        if (held[BTN_MODE] && held[BTN_NORTH]) {
+            if (reset_since == 0) reset_since = now();
+            else if (reset_since > 0 && now() - reset_since > 1.0) {
+                retro_reset();
+                logm("game reset");
+                osd.kind = OSD_RESET; osd.until = now() + 1.0;
+                reset_since = -1;
+            }
+        } else reset_since = 0;
 
         /* rewind (L2 held), fast-forward (R2 held, or toggled with Menu+R1) */
         rewinding = held[BTN_TL2] && !held[BTN_MODE];
