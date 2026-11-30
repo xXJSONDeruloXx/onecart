@@ -21,6 +21,13 @@ One FAT32 partition. Everything that matters sits in its root:
 | `onecart.ini` | settings: picture rotation and scaling, fast-forward speed, rewind length, autosave interval, volume, brightness |
 | `boot/`, `extlinux/` | the firmware |
 
+### A second cartridge in slot 2
+
+A card in slot 2 with a ROM in its root (FAT32 or exFAT, nothing else needed) is played instead of the game on the slot 1 card. Its `.sav`
+and states are kept on that card, so each game keeps its own progress: take the slot 2 card out and the slot 1 game resumes where it was.
+Settings stay on the slot 1 card. Swap cards with the handheld off (the power button saves first). An empty slot 2 costs the boot nothing:
+its card-detect switch is read directly.
+
 ## Controls
 
 A tap on **Menu** pauses the game under a small menu:

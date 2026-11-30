@@ -72,7 +72,7 @@ static void save_log(const char *dir)
     close(fd);
 }
 
-static int has_game(const char *dir)
+static int has_game(const char *dir, int rom_only)
 {
     DIR *d = opendir(dir);
     if (!d) return 0;
@@ -80,7 +80,7 @@ static int has_game(const char *dir)
     int found = 0;
     while ((e = readdir(d)) && !found) {
         const char *dot = strrchr(e->d_name, '.');
-        if (!strcasecmp(e->d_name, "onecart.ini")) found = 1;
+        if (!rom_only && !strcasecmp(e->d_name, "onecart.ini")) found = 1;
         else if (dot && (!strcasecmp(dot, ".gba") || !strcasecmp(dot, ".gb") || !strcasecmp(dot, ".gbc"))) found = 1;
     }
     closedir(d);
@@ -97,17 +97,105 @@ static int try_mount(const char *dev, const char *dir)
     return -1;
 }
 
-/* the first partition of each card; cards are probed while init already runs, so it keeps looking for a few seconds */
+/* the first partition of the card in an SD slot (its controller's name in sysfs), once the card is up */
+static int slot_dev(const char *host, char *dev, size_t n)
+{
+    for (int i = 0; i < 4; i++) {
+        char p[48], link[256];
+        snprintf(p, sizeof p, "/sys/class/block/mmcblk%d", i);
+        ssize_t l = readlink(p, link, sizeof link - 1);
+        if (l <= 0) continue;
+        link[l] = 0;
+        if (!strstr(link, host)) continue;
+        snprintf(dev, n, "/dev/mmcblk%dp1", i);
+        return access(dev, F_OK) ? -1 : 0;
+    }
+    return -1;
+}
+
+static uint32_t be32(const unsigned char *b) { return (uint32_t)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]; }
+
+/* slot 2's card-detect switch, read from the pin controller: 1 a card, 0 empty, -1 not known. An empty slot must not delay the boot, and
+ * the kernel only reports a card once it is up, so the switch itself tells "empty" from "not ready yet". The pin comes from the device
+ * tree; its level means something only once the SD driver has made it an input (function 0) or interrupt (6), not in the reset state. */
+#define SLOT1 "4020000.mmc"
+#define SLOT2 "4022000.mmc"
+#define PIO_BASE 0x0300B000
+static int slot2_card(void)
+{
+    static int bank = -2, pin, active_low;
+    if (bank == -2) {
+        bank = -1;
+        unsigned char c[16];
+        FILE *f = fopen("/proc/device-tree/soc/mmc@4022000/cd-gpios", "rb");
+        if (f) {
+            if (fread(c, 1, sizeof c, f) == sizeof c) { bank = be32(c + 4); pin = be32(c + 8); active_low = be32(c + 12) & 1; }
+            fclose(f);
+        }
+    }
+    if (bank < 0 || bank > 10 || pin < 0 || pin > 31) return -1;
+    int mem = open("/dev/mem", O_RDONLY | O_SYNC);
+    if (mem < 0) return -1;
+    volatile uint32_t *pio = mmap(NULL, 4096, PROT_READ, MAP_SHARED, mem, PIO_BASE);
+    close(mem);
+    if (pio == MAP_FAILED) return -1;
+    uint32_t func = pio[(bank * 0x24 + pin / 8 * 4) / 4] >> (pin % 8 * 4) & 0xF;
+    int level = pio[(bank * 0x24 + 0x10) / 4] >> pin & 1;
+    munmap((void *)pio, 4096);
+    if (func != 0 && func != 6) return -1;
+    return level != active_low;
+}
+
+/* the game runs from here: slot 2's card when it holds a game, otherwise the system card in slot 1 */
+static char game_dir[16] = "/card";
+
+/* slot 1 holds the system (kernel, settings, log) and its own game; a game on a card in slot 2 takes its place */
+static int mount_slots(void)
+{
+    mkdir("/card", 0755);
+    mkdir("/slot2", 0755);
+    int sys = 0, slot2 = 0, waited = 0, cd = -1;
+    char dev[32];
+    for (int t = 0; t < 500 && !(sys && slot2); t++) {
+        if (!sys && !slot_dev(SLOT1, dev, sizeof dev)) {
+            if (try_mount(dev, "/card")) { if (t % 50 == 0) say("%s: cannot mount (%s)", dev, strerror(errno)); }
+            else if (has_game("/card", 0)) { say("system card in slot 1 (%s)", dev); sys = 1; }
+            else { say("%s: no game on it", dev); umount("/card"); }
+        }
+        if (!slot2) {
+            cd = slot2_card();
+            if (cd == 0) { slot2 = 1; say("slot 2 empty"); }
+            else if (!slot_dev(SLOT2, dev, sizeof dev) && !try_mount(dev, "/slot2")) {
+                slot2 = 1;
+                if (has_game("/slot2", 1)) { strcpy(game_dir, "/slot2"); say("cartridge in slot 2 (%s)", dev); }
+                else { say("slot 2 (%s): no game on it", dev); umount("/slot2"); }
+            /* a card that never comes up gets three seconds; without a switch reading, a short look */
+            } else if (sys && ++waited > (cd > 0 ? 150 : 25)) {
+                slot2 = 1;
+                say(cd > 0 ? "slot 2: the card did not come up" : "slot 2: no card-detect reading");
+            }
+        }
+        if (sys && slot2) break;
+        hwwdt_feed();
+        usleep(20000);
+    }
+    if (sys) return 0;
+    umount("/slot2");
+    strcpy(game_dir, "/card");
+    return -1;
+}
+
+/* any card with a game, wherever it sits (a board whose slots are not where mount_slots looks) */
 static int mount_card(void)
 {
     mkdir("/card", 0755);
-    for (int attempt = 0; attempt < 500; attempt++) {
+    for (int attempt = 0; attempt < 100; attempt++) {
         for (int n = 0; n < 4; n++) {
             char dev[32];
             snprintf(dev, sizeof dev, "/dev/mmcblk%dp1", n);
             if (access(dev, F_OK)) continue;
             if (try_mount(dev, "/card")) { if (attempt % 50 == 0) say("%s: cannot mount (%s)", dev, strerror(errno)); continue; }
-            if (has_game("/card")) { say("cartridge on %s", dev); return 0; }
+            if (has_game("/card", 0)) { say("cartridge on %s", dev); return 0; }
             say("%s: no game on it", dev);
             umount("/card");
         }
@@ -378,7 +466,7 @@ int main(void)
         reset_board();
         _exit(0);
     }
-    if (mount_card()) give_up("no cartridge card found");
+    if (mount_slots() && mount_card()) give_up("no cartridge card found");
     if (debug) save_log("/card");
     if (debug && !watchdog_ok) {
         /* nothing could bring the board back: stay up for the shell rather than risk a hang */
@@ -401,7 +489,7 @@ int main(void)
     setenv("ONECART_INIT", "1", 1);
     pid_t pid = fork();
     if (pid == 0) {
-        execl("/cart", "cart", "/card", (char *)NULL);
+        execl("/cart", "cart", "/card", game_dir, (char *)NULL);
         _exit(127);
     }
     cart_pid = pid;
@@ -427,6 +515,7 @@ int main(void)
     if (debug) probe_watchdog("at the end");
     save_log("/card");
     sync();
+    umount("/slot2");
     umount("/card");
     sync();
     if (debug || restart) reset_board();

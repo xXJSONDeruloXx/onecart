@@ -3,7 +3,9 @@
  * The card is the cartridge: the first ROM in the card's root is the game. Its battery save (<rom>.sav) and its resume state (<rom>.state) sit
  * next to it. The resume state is loaded at start and written when the power button is pressed, then the handheld powers off.
  *
- *   cart <card dir>
+ * Settings and the log live on the system card; the game may sit on another (slot 2), its saves beside it.
+ *
+ *   cart <card dir> [game dir]
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -46,7 +48,7 @@ static struct {
     int debug_seconds;     /* > 0: run this long, write a screenshot and the log, save, reboot (for testing without hands) */
 } cfg = { 270, 1, 14, 14, 4, 30, 6, 5, 0 };
 
-static char card[256], rom[512], sav[512], state[512], logpath[512], ini[512];
+static char card[256], gamedir[256], rom[512], sav[512], state[512], logpath[512], ini[512];
 static FILE *logfile;
 
 static double now(void)
@@ -167,7 +169,10 @@ static int store(const char *path, const void *data, size_t size)
     fsync(fd);
     close(fd);
     if (rename(tmp, path)) return -1;
-    int dfd = open(card, O_RDONLY | O_DIRECTORY);
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s", path);
+    if (strrchr(dir, '/')) *strrchr(dir, '/') = 0;
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY);
     if (dfd >= 0) { fsync(dfd); close(dfd); }
     return 0;
 }
@@ -175,7 +180,7 @@ static int store(const char *path, const void *data, size_t size)
 static int find_rom(void)
 {
     static const char *exts[] = { ".gba", ".gbc", ".gb", NULL };
-    DIR *d = opendir(card);
+    DIR *d = opendir(gamedir);
     if (!d) return -1;
     struct dirent *e;
     char best[256] = "";
@@ -188,7 +193,7 @@ static int find_rom(void)
     }
     closedir(d);
     if (!best[0]) return -1;
-    snprintf(rom, sizeof rom, "%s/%s", card, best);
+    snprintf(rom, sizeof rom, "%s/%s", gamedir, best);
     char base[512];
     snprintf(base, sizeof base, "%s", rom);
     char *dot = strrchr(base, '.');
@@ -1031,6 +1036,7 @@ int main(int argc, char **argv)
 {
     double t0 = now();
     snprintf(card, sizeof card, "%s", argc > 1 ? argv[1] : "/card");
+    snprintf(gamedir, sizeof gamedir, "%s", argc > 2 ? argv[2] : card);
     snprintf(logpath, sizeof logpath, "%s/onecart.log", card);
     snprintf(ini, sizeof ini, "%s/onecart.ini", card);
     snprintf(sysdir, sizeof sysdir, "%s", card);
@@ -1044,7 +1050,7 @@ int main(int argc, char **argv)
     signal(SIGUSR2, on_menu_signal);
     if (!getenv("ONECART_HEADLESS")) audio_thread_started = !pthread_create(&audio_thread, NULL, audio_start, NULL);
     signal(SIGINT, on_signal);
-    if (find_rom()) { logm("no ROM in %s", card); return 1; }
+    if (find_rom()) { logm("no ROM in %s", gamedir); return 1; }
     logm("rom %s", rom);
 
     backlight_find();
