@@ -209,6 +209,64 @@ static int fb_fd = -1;
 static uint32_t *fb_mem;
 static struct fb_var_screeninfo vinfo;
 static int fb_w, fb_h, fb_stride, fb_pages, fb_page;
+
+/* Frames are never drawn onto the page the panel is showing (that tears). With three pages, one is shown, one waits for the flip and one
+ * is drawn. The flip waits for the panel's vblank, so it runs on its own thread and the game loop keeps its pace from the sound. */
+static pthread_mutex_t flip_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t flip_cond = PTHREAD_COND_INITIALIZER;
+static int page_shown, page_flipping = -1, page_next = -1;
+static unsigned flips, flips_skipped;
+static double flip_ms;   /* time the flips spent waiting for the panel */
+
+static void *flipper(void *arg)
+{
+    struct fb_var_screeninfo v = *(struct fb_var_screeninfo *)arg;
+    for (;;) {
+        pthread_mutex_lock(&flip_lock);
+        while (page_next < 0) pthread_cond_wait(&flip_cond, &flip_lock);
+        page_flipping = page_next;
+        page_next = -1;
+        pthread_mutex_unlock(&flip_lock);
+        v.yoffset = page_flipping * fb_h;
+        double t = now();
+        ioctl(fb_fd, FBIOPAN_DISPLAY, &v);
+        t = now() - t;
+        pthread_mutex_lock(&flip_lock);
+        flip_ms += t * 1000;
+        page_shown = page_flipping;
+        page_flipping = -1;
+        flips++;
+        pthread_mutex_unlock(&flip_lock);
+    }
+    return NULL;
+}
+
+/* the page to draw the next frame into: neither shown nor being flipped to; a finished frame still waiting is replaced by a newer one
+ * only when no other page is free */
+static uint32_t *draw_page(void)
+{
+    if (fb_pages < 3) return fb_mem;
+    pthread_mutex_lock(&flip_lock);
+    int p = 0;
+    while (p < 3 && (p == page_shown || p == page_flipping || p == page_next)) p++;
+    if (p == 3) {
+        p = page_next;
+        page_next = -1;
+        flips_skipped++;
+    }
+    fb_page = p;
+    pthread_mutex_unlock(&flip_lock);
+    return fb_mem + (size_t)p * fb_h * fb_stride;
+}
+
+static void page_done(void)
+{
+    if (fb_pages < 3) return;
+    pthread_mutex_lock(&flip_lock);
+    page_next = fb_page;
+    pthread_cond_signal(&flip_cond);
+    pthread_mutex_unlock(&flip_lock);
+}
 static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 
 static int fb_open(void)
@@ -219,7 +277,8 @@ static int fb_open(void)
     struct fb_fix_screeninfo finfo;
     ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
     vinfo.bits_per_pixel = 32;
-    vinfo.yres_virtual = vinfo.yres * 2;
+    vinfo.yres_virtual = vinfo.yres * 3;
+    vinfo.yoffset = 0;
     if (ioctl(fb_fd, FBIOPUT_VSCREENINFO, &vinfo)) {
         ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
         vinfo.yres_virtual = vinfo.yres;
@@ -229,10 +288,17 @@ static int fb_open(void)
     fb_w = vinfo.xres;
     fb_h = vinfo.yres;
     fb_stride = finfo.line_length / 4;
-    fb_pages = vinfo.yres_virtual >= vinfo.yres * 2 ? 2 : 1;
+    /* three pages (the kernel must allocate them: drm_kms_helper.drm_fbdev_overalloc=300), or drawing straight onto the shown one */
+    fb_pages = vinfo.yres_virtual >= vinfo.yres * 3 ? 3 : 1;
     fb_mem = mmap(NULL, finfo.line_length * vinfo.yres_virtual, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
     if (fb_mem == MAP_FAILED) return -1;
     memset(fb_mem, 0, finfo.line_length * vinfo.yres_virtual);
+    if (fb_pages == 3) {
+        static struct fb_var_screeninfo flip_vinfo;
+        flip_vinfo = vinfo;
+        pthread_t t;
+        if (pthread_create(&t, NULL, flipper, &flip_vinfo)) fb_pages = 1;
+    }
     logm("fb %dx%d bpp %d stride %d pages %d", fb_w, fb_h, vinfo.bits_per_pixel, fb_stride, fb_pages);
     return 0;
 }
@@ -334,7 +400,7 @@ static const uint32_t *tube_compose(void)
 /* a landscape picture onto the panel */
 static void blit(const uint32_t *src)
 {
-    uint32_t *dst = fb_mem + (fb_pages == 2 ? fb_page * fb_h * fb_stride : 0);
+    uint32_t *dst = draw_page();
     /* landscape (lx, ly) lands on the panel at rotated coordinates */
     switch (cfg.rotate) {
     case 90:
@@ -350,11 +416,7 @@ static void blit(const uint32_t *src)
     default:
         for (int ly = 0; ly < lh; ly++) memcpy(dst + ly * fb_stride, src + ly * lw, lw * 4);
     }
-    if (fb_pages == 2) {
-        vinfo.yoffset = fb_page * fb_h;
-        ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
-        fb_page ^= 1;
-    }
+    page_done();
 }
 
 static void present(void)
@@ -403,7 +465,7 @@ static void render_frame_buf(void)
 static void draw_direct(void)
 {
     layout();
-    uint32_t *dst = fb_mem + (fb_pages == 2 ? fb_page * fb_h * fb_stride : 0);
+    uint32_t *dst = draw_page();
     for (int lx = 0; lx < lw; lx++) {
         uint32_t *d = dst + (fb_h - 1 - lx) * fb_stride;
         int px = lx - pic_x;
@@ -413,11 +475,7 @@ static void draw_direct(void)
         for (int y = 0; y < pic_h; y++) d[pic_y + y] = col[ymap[y] * src_w];
         for (int ly = pic_y + pic_h; ly < lh; ly++) d[ly] = 0;
     }
-    if (fb_pages == 2) {
-        vinfo.yoffset = fb_page * fb_h;
-        ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
-        fb_page ^= 1;
-    }
+    page_done();
 }
 
 static int shown_once;
@@ -1223,9 +1281,10 @@ int main(int argc, char **argv)
         frames_seen++;
         if (t - stats_at > 30) {
             double span = (t - stats_at) * 1000;
-            logm("stats: %u audio gaps, slowest frame %.1f ms, %.1f fps, drawing %.1f ms a frame, waiting for sound %.0f%% of the time", underruns, worst_ms,
-                 frames_seen * 1000 / span, present_ms / frames_seen, 100 * audio_wait_ms / span);
-            underruns = 0; worst_ms = 0; stats_at = t; frames_seen = 0; present_ms = 0; audio_wait_ms = 0;
+            logm("stats: %u audio gaps, slowest frame %.1f ms, %.1f fps, drawing %.1f ms a frame, waiting for sound %.0f%% of the time, "
+                 "%u flips (%.1f ms each to vblank, %u frames dropped for a newer one)", underruns, worst_ms, frames_seen * 1000 / span, present_ms / frames_seen,
+                 100 * audio_wait_ms / span, flips, flips ? flip_ms / flips : 0, flips_skipped);
+            underruns = 0; worst_ms = 0; stats_at = t; frames_seen = 0; present_ms = 0; audio_wait_ms = 0; flips = 0; flips_skipped = 0; flip_ms = 0;
         }
         /* buttons whose driver came up after the game started */
         if (frame_no % 60 == 0 && in_n < MAX_DEV) input_open();

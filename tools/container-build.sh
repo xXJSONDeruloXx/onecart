@@ -48,9 +48,9 @@ cp /w/out/kernel/rg28xx.dtb /build/img/boot/rg28xx.dtb
 # half the bytes to read from the card; U-Boot decompresses it in a few tens of milliseconds. If it cannot, it boots the plain Image.
 lz4 -9 -f -q /w/out/kernel/Image /w/out/kernel/Image.lz4
 cp /w/out/kernel/Image.lz4 /build/img/boot/Image.lz4
-APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5 clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
+APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5 clk_ignore_unused regulator_ignore_unused pd_ignore_unused drm_kms_helper.drm_fbdev_overalloc=300"
 # a debug build shows the kernel on the panel and on the USB serial console, and reboots (to muOS) on failure
-[ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug clk_ignore_unused regulator_ignore_unused pd_ignore_unused"
+[ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug clk_ignore_unused regulator_ignore_unused pd_ignore_unused drm_kms_helper.drm_fbdev_overalloc=300"
 cat > /build/img/extlinux/extlinux.conf <<EOF
 TIMEOUT 0
 DEFAULT fast
