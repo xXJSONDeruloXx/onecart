@@ -70,7 +70,7 @@ The handheld shows "Utterly Gameless" with what to do, until the power button sw
 
 1. Write `onecart-<version>.img` (from the release) to a microSD card with balenaEtcher, Raspberry Pi Imager or `dd`. A few handhelds
    (some RG35XX 2024 and Plus units) have DDR3 memory instead of DDR4: if the screen stays dark and nothing starts, use
-   `onecart-<version>-ddr3.img` instead.
+   `onecart-<version>_ddr3.img` instead.
 2. On the card (the `CART` drive), open `model.txt` and set your model (the RG28XX is the default):
 
    | Handheld | `model=` |
@@ -89,7 +89,7 @@ The handheld shows "Utterly Gameless" with what to do, until the power button sw
 
 Tested on the RG28XX and RG40XX-H; the other models use the same kernel and drivers with their own device trees (from ROCKNIX), and reports are welcome.
 
-To update a card already in use, download the release's `onecart-<version>-update.zip` (`-ddr3-update.zip` for a DDR3 card) and extract
+To update a card already in use, download the release's `onecart-<version>.update.zip` (`_ddr3.update.zip` for a DDR3 card) and extract
 it onto the `CART` drive, replacing the files: only `boot/` and `extlinux/` change, and the game, saves, settings and `model.txt` stay.
 Cards from before v0.2.0 need the new image written instead (the boot loader changed); copy the saves back afterwards. With the handheld
 running and connected over USB, `tools/deploy.sh` updates it from a build.
@@ -102,6 +102,7 @@ patches, the initramfs built in) and the card image:
 ```sh
 tools/build.sh                         # out/onecart.img, without a ROM
 SLOT1=1 tools/build.sh                 # the release cards: out/onecart.img (DDR4) and out/onecart-ddr3.img, boot loaders at 8 KiB
+tools/release.sh v0.2.4                # the release files in out/rel: images, update zips and SHA256SUMS, named to sort well on GitHub
 ROM=game.gba tools/build.sh            # with a ROM on it
 uboot/build.sh cart-ddr4               # the slot-1 boot loaders (TF-A + U-Boot): out/uboot/cart-ddr4.bin, and cart-ddr3
 ROM=game.gba tools/test.sh             # runs the frontend headless under qemu: starts, saves at power-off, resumes
