@@ -1,9 +1,9 @@
 # OneCart
 
 A one-game firmware for the Anbernic RG28XX: the SD card in slot 1 is a cartridge. Power on and you are back in the game where you left
-it, in about three seconds. Power off and it saves exactly where you were.
+it, in about two and a half seconds. Power off and it saves exactly where you were.
 
-- Boots straight into the last save state; nothing else ever runs and there are no menus.
+- Boots straight into the last save state; nothing else ever runs, and a tap on Menu is the only menu.
 - The power button saves the state (from the moment it was pressed) and switches off with a picture-tube effect.
 - The battery save (`.sav`) is written as soon as the game changes it, and the state every few minutes, so a flat battery loses little.
 - Volume and brightness are remembered.
