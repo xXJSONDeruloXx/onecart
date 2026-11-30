@@ -43,6 +43,19 @@ case "${1:-}" in
     sleep 20
     wait_muos 150 && step "muOS is back" || { step "muOS did not come back"; exit 1; }
     ;;
+  wdt-test)
+    # muOS -> FEL, arm the watchdog over FEL and load nothing: the board must reset back into muOS by itself
+    wait_muos || { echo "muOS not on adb"; exit 1; }
+    step "muOS -> FEL"
+    m 'sync; python3 -c "import ctypes,os; os.sync(); ctypes.CDLL(None).syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, b\"efex\")"' >/dev/null 2>&1
+    for i in $(seq 1 40); do "$FEL" ver 2>/dev/null | grep -q AWUSBFEX && break; sleep 1; done
+    "$FEL" ver | grep -q AWUSBFEX || { step "FEL did not appear"; exit 1; }
+    "$FEL" writel 0x030090B4 1 && "$FEL" writel 0x030090B8 0xB1 && "$FEL" writel 0x030090B0 0x14AF || exit 1
+    step "armed in FEL; waiting for the reset"
+    for i in $(seq 1 30); do "$FEL" ver >/dev/null 2>&1 || break; sleep 1; done
+    step "FEL gone after ~${i}s"
+    wait_muos 90 && step "muOS is back" || { step "muOS did not come back"; exit 1; }
+    ;;
   fetch)
     wait_muos || exit 1
     m "mkdir -p /tmp/oc && (mountpoint -q /tmp/oc || mount -t vfat ${CARD}p1 /tmp/oc) && ls -la /tmp/oc" | tr -d '\r'
