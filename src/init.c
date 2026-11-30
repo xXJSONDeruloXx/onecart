@@ -27,6 +27,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <linux/fb.h>
+#include <sys/ioctl.h>
+
+#include "art.h"
 #include "hwwdt.h"
 
 static char logbuf[16384];
@@ -122,6 +126,24 @@ static void list_block(void)
         if (e->d_name[0] != '.' && strlen(names) + strlen(e->d_name) + 2 < sizeof names) { strcat(names, e->d_name); strcat(names, " "); }
     closedir(d);
     say("block devices: %s", names);
+}
+
+/* the cartridge picture until the game's first frame (the panel's rotation is the default one; the frontend applies onecart.ini's) */
+static int show_cartridge(void)
+{
+    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct fb_var_screeninfo v;
+    struct fb_fix_screeninfo f;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &f) || v.bits_per_pixel != 32) { close(fd); return -1; }
+    size_t size = (size_t)f.line_length * v.yres_virtual;
+    uint32_t *fb = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (fb == MAP_FAILED) return -1;
+    memset(fb, 0, size);
+    draw_cartridge(fb, v.xres, v.yres, f.line_length / 4, 270);
+    munmap(fb, size);
+    return 0;
 }
 
 static void reset_board(void);
@@ -251,7 +273,12 @@ int main(void)
     if (debug) setenv("ONECART_DEBUG", "1", 1);
     hwwdt_open();
     hwwdt_arm();
-    say("init up");
+    int pictured = !show_cartridge();
+    /* the arm generic counter (24 MHz) runs from the SoC's reset: time since power-on, boot ROM and U-Boot included */
+    uint64_t cnt, freq;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    say("init up, %.3f s since the SoC reset", freq ? (double)cnt / freq : 0.0);
     if (debug && fork() == 0) shell();
     if (debug) probe_watchdog("at boot");
     /* a debug boot always comes back to muOS: after two minutes the board is reset whatever else happens */
@@ -265,6 +292,8 @@ int main(void)
         _exit(0);
     }
     if (mount_card()) give_up("no cartridge card found");
+    if (!pictured) pictured = !show_cartridge();
+    say("cartridge picture %s", pictured ? "shown" : "not shown (no framebuffer)");
     save_log("/card");
     if (debug && !watchdog_ok) {
         /* nothing could bring the board back: stay up for the shell rather than risk a hang */

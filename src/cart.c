@@ -205,7 +205,6 @@ static int fb_open(void)
     fb_pages = vinfo.yres_virtual >= vinfo.yres * 2 ? 2 : 1;
     fb_mem = mmap(NULL, finfo.line_length * vinfo.yres_virtual, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
     if (fb_mem == MAP_FAILED) return -1;
-    memset(fb_mem, 0, finfo.line_length * vinfo.yres_virtual);
     logm("fb %dx%d bpp %d stride %d pages %d", fb_w, fb_h, vinfo.bits_per_pixel, fb_stride, fb_pages);
     return 0;
 }
@@ -264,23 +263,66 @@ static void osd_draw(void)
     }
 }
 
+/* picture tube on and off: 1 is the whole picture, 0 a dark screen. Between them the picture squeezes to a bright line, the line to a dot,
+ * the dot fades: power-off runs it down, the first frames after power-on run it up. */
+static double tube = 0;
+static uint32_t tube_buf[640 * 480];
+
+static inline uint32_t brighten(uint32_t c, int boost)
+{
+    int r = (c >> 16 & 255) + boost, g = (c >> 8 & 255) + boost, b = (c & 255) + boost;
+    return (uint32_t)(r > 255 ? 255 : r) << 16 | (uint32_t)(g > 255 ? 255 : g) << 8 | (uint32_t)(b > 255 ? 255 : b);
+}
+
+static const uint32_t *tube_compose(void)
+{
+    if (tube >= 1) return frame_buf;
+    memset(tube_buf, 0, (size_t)lw * lh * 4);
+    double p = tube < 0 ? 0 : tube;
+    int cy = lh / 2, cx = lw / 2;
+    if (p > 0.35) {
+        double v = (p - 0.35) / 0.65;
+        int h = (int)(lh * v * v);
+        if (h < 2) h = 2;
+        int boost = (int)((1 - v) * 160);
+        for (int y = 0; y < h; y++) {
+            const uint32_t *s = frame_buf + (y * lh / h) * lw;
+            uint32_t *d = tube_buf + (cy - h / 2 + y) * lw;
+            for (int x = 0; x < lw; x++) d[x] = brighten(s[x], boost);
+        }
+    } else if (p > 0.12) {
+        int w = (int)(lw * (p - 0.12) / 0.23);
+        if (w < 4) w = 4;
+        for (int y = cy - 1; y <= cy; y++)
+            for (int x = cx - w / 2; x < cx + w / 2; x++) tube_buf[y * lw + x] = 0xf0f4ff;
+    } else if (p > 0) {
+        int r = 1 + (int)(p / 0.12 * 3);
+        uint32_t c = brighten(0, (int)(p / 0.12 * 255));
+        for (int y = -r; y <= r; y++)
+            for (int x = -r; x <= r; x++)
+                if (x * x + y * y <= r * r) tube_buf[(cy + y) * lw + cx + x] = c;
+    }
+    return tube_buf;
+}
+
 static void present(void)
 {
     osd_draw();
+    const uint32_t *src = tube_compose();
     uint32_t *dst = fb_mem + (fb_pages == 2 ? fb_page * fb_h * fb_stride : 0);
     /* landscape (lx, ly) lands on the panel at rotated coordinates */
     switch (cfg.rotate) {
     case 90:
-        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = frame_buf + ly * lw; for (int lx = 0; lx < lw; lx++) dst[lx * fb_stride + (fb_w - 1 - ly)] = s[lx]; }
+        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = src + ly * lw; for (int lx = 0; lx < lw; lx++) dst[lx * fb_stride + (fb_w - 1 - ly)] = s[lx]; }
         break;
     case 270:
-        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = frame_buf + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - lx) * fb_stride + ly] = s[lx]; }
+        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = src + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - lx) * fb_stride + ly] = s[lx]; }
         break;
     case 180:
-        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = frame_buf + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - ly) * fb_stride + (fb_w - 1 - lx)] = s[lx]; }
+        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = src + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - ly) * fb_stride + (fb_w - 1 - lx)] = s[lx]; }
         break;
     default:
-        for (int ly = 0; ly < lh; ly++) memcpy(dst + ly * fb_stride, frame_buf + ly * lw, lw * 4);
+        for (int ly = 0; ly < lh; ly++) memcpy(dst + ly * fb_stride, src + ly * lw, lw * 4);
     }
     if (fb_pages == 2) {
         vinfo.yoffset = fb_page * fb_h;
@@ -325,7 +367,14 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
         (void)pitch_px;
     }
     present();
-    if (!shown_once) { shown_once = 1; first_frame_at = now(); logm("first frame shown"); }
+    if (!shown_once) {
+        shown_once = 1;
+        first_frame_at = now();
+        uint64_t cnt, freq;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cnt));
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+        logm("first frame shown, %.3f s since the SoC reset", freq ? (double)cnt / freq : 0.0);
+    }
 }
 
 /* ---------------------------------------------------------------- audio: ALSA at the card's rate, resampled from the core's */
@@ -357,7 +406,7 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames)
         size_t j = i + 1 < frames ? i + 1 : i;
         for (int ch = 0; ch < 2; ch++) {
             double v = data[i * 2 + ch] * (1 - f) + data[j * 2 + ch] * f;
-            v = v * gain / 400;
+            v = v * gain / 400 * (tube < 0 ? 0 : tube);
             abuf[n * 2 + ch] = (int16_t)v;
         }
         n++;
@@ -617,8 +666,25 @@ static void on_signal(int s) { (void)s; stop_requested = 1; }
 static void finish(int how)
 {
     hwwdt_feed();
-    save_state(state);
-    save_sram();
+    /* the moment the button went down is what the next power-on resumes; the tube-off frames after it are only for show */
+    size_t n = retro_serialize_size();
+    void *snap = malloc(n);
+    int have_state = snap && retro_serialize(snap, n);
+    size_t sram_n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    void *sram_snap = sram_n ? malloc(sram_n) : NULL;
+    if (sram_snap) memcpy(sram_snap, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), sram_n);
+    double t0 = now();
+    fast_forward = 0;
+    while ((tube = 1 - (now() - t0) / 0.35) > 0) {
+        hwwdt_feed();
+        retro_run();
+        present();
+    }
+    tube = 0;
+    present();
+    if (pcm) { pcm_close(pcm); pcm = NULL; }
+    if (have_state) logm("state -> %s: %s", state, store(state, snap, n) ? "FAILED" : "ok");
+    if (sram_snap) store(sav, sram_snap, sram_n);
     write_ini_levels();
     logm("finished after %.1f s of play; powering %s", now() - first_frame_at, how == RB_AUTOBOOT ? "back up (reboot)" : "off");
     if (logfile) fclose(logfile);
@@ -697,6 +763,8 @@ int main(int argc, char **argv)
 
     while (!stop_requested) {
         hwwdt_feed();
+        /* the tube warms up over the first frames (sound fades in with it) */
+        if (tube < 1) { tube = shown_once ? (now() - first_frame_at) / 0.4 : 0; if (tube > 1) tube = 1; }
         /* input: events update the held table; chords with the menu button act here */
         for (int d = 0; d < in_n; d++) {
             struct input_event ev[32];

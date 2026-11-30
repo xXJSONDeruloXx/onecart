@@ -22,6 +22,7 @@ cat /w/uboot/rg40xx-h-mmc2.dtsi >> dts/upstream/src/arm64/allwinner/sun50i-h700-
 cp /w/uboot/$cfg configs/
 make -s CROSS_COMPILE=aarch64-linux-gnu- $cfg
 [ $variant = fel ] && cat /w/uboot/fel-debug.config >> .config
+[ $variant = felcart ] && cat /w/uboot/cart.config >> .config
 cat /w/uboot/$variant.config >> .config
 make -s CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 grep -E 'SLOT_EXTRA|BOOTCOMMAND=|BOOTDELAY|^CONFIG_WDT|WATCHDOG_AUTOSTART|CMD_POWEROFF|SYSRESET' .config
