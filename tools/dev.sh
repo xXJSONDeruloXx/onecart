@@ -1,0 +1,51 @@
+#!/bin/bash
+# Development loop on the RG28XX without touching it: muOS stays on the slot-1 card, OneCart goes on the slot-2 card.
+#   tools/dev.sh flash        write out/onecart.img to the slot-2 card (from muOS, over adb)
+#   tools/dev.sh boot         muOS -> FEL -> U-Boot from this PC -> OneCart on the slot-2 card; waits for muOS to come back
+#   tools/dev.sh fetch        copy onecart.log and onecart-screen.ppm from the slot-2 card into out/
+#   tools/dev.sh sh 'cmd'     run a command in muOS
+# A debug image (DEBUG_SECONDS=n tools/build.sh) reboots by itself after n seconds of play; the boot ROM then starts muOS again.
+set -uo pipefail
+export MSYS_NO_PATHCONV=1
+cd "$(dirname "$0")/.."
+MUOS=${MUOS_SERIAL:-ac001071d3c287d1e12}
+FEL=/c/Users/kurt/sdflash/tools/sunxi-fel.exe
+UBOOT=${UBOOT:-out/uboot/fel.bin}
+CARD=/dev/mmcblk1
+step() { echo "== $(date +%H:%M:%S) $*"; }
+m() { adb -s "$MUOS" shell "$1"; }
+wait_muos() { for i in $(seq 1 ${1:-90}); do adb -s "$MUOS" get-state 2>/dev/null | grep -q device && return 0; sleep 2; done; return 1; }
+
+case "${1:-}" in
+  flash)
+    wait_muos || { echo "muOS not on adb"; exit 1; }
+    [ "$(m "cat /sys/block/mmcblk1/size" | tr -d '\r')" -lt 20000000 ] || { echo "$CARD is not the small slot-2 card; refusing"; exit 1; }
+    step "pushing image"
+    adb -s "$MUOS" push out/onecart.img /mnt/mmc/onecart.img >/dev/null
+    step "writing it to $CARD"
+    m "umount ${CARD}p1 2>/dev/null; dd if=/mnt/mmc/onecart.img of=$CARD bs=4M conv=fsync 2>&1 | tail -1; sync; rm /mnt/mmc/onecart.img; blockdev --rereadpt $CARD 2>/dev/null; true"
+    ;;
+  boot)
+    if ! "$FEL" ver 2>/dev/null | grep -q AWUSBFEX; then
+      wait_muos || { echo "muOS not on adb"; exit 1; }
+      step "muOS -> FEL"
+      m 'sync; python3 -c "import ctypes,os; os.sync(); ctypes.CDLL(None).syscall(142, 0xfee1dead, 672274793, 0xA1B2C3D4, b\"efex\")"' >/dev/null 2>&1
+      for i in $(seq 1 40); do "$FEL" ver 2>/dev/null | grep -q AWUSBFEX && break; sleep 1; done
+    fi
+    "$FEL" ver | grep -q AWUSBFEX || { step "FEL did not appear"; exit 1; }
+    # the debug kernel's console arrives over USB serial: recorded in out/serial.log while OneCart runs
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w tools/serial.ps1)" "$(cygpath -w out/serial.log)" 200 &
+    step "U-Boot over FEL"
+    "$FEL" -p uboot "$(cygpath -w "$UBOOT" 2>/dev/null || echo "$UBOOT")" || exit 1
+    step "OneCart booting from the slot-2 card; waiting for muOS to return (console: out/serial.log)"
+    sleep 20
+    wait_muos 150 && step "muOS is back" || { step "muOS did not come back"; exit 1; }
+    ;;
+  fetch)
+    wait_muos || exit 1
+    m "mkdir -p /tmp/oc && (mountpoint -q /tmp/oc || mount -t vfat ${CARD}p1 /tmp/oc) && ls -la /tmp/oc" | tr -d '\r'
+    for f in onecart.log onecart-screen.ppm; do adb -s "$MUOS" pull "/tmp/oc/$f" "out/$f" >/dev/null 2>&1 && echo "got out/$f"; done
+    m "umount /tmp/oc" ;;
+  sh) m "$2" ;;
+  *) sed -n 2,8p "$0" ;;
+esac

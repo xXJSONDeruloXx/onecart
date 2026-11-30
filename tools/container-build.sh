@@ -1,0 +1,73 @@
+#!/bin/bash
+# Runs inside the Docker container started by tools/build.sh: userspace (mGBA core, frontend, init), the initramfs, the kernel with the
+# initramfs built in, and the card image. Sources and build trees are kept in Docker volumes.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+MGBA_COMMIT=${MGBA_COMMIT:-master}
+TINYALSA_TAG=1.1.1
+CC=aarch64-linux-gnu-gcc
+step() { echo "== $(date +%H:%M:%S) $*"; }
+
+if ! command -v cmake >/dev/null || ! command -v bison >/dev/null; then
+  apt-get update -qq
+  apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu make cmake git python3 ca-certificates curl mtools dosfstools fdisk \
+    bc bison flex libssl-dev libelf-dev rsync xz-utils cpio kmod patch >/dev/null
+fi
+cd /build
+[ -d mgba ] || git clone -q https://github.com/libretro/mgba.git mgba
+[ -d tinyalsa ] || git clone -q --branch $TINYALSA_TAG --depth 1 https://github.com/tinyalsa/tinyalsa.git tinyalsa
+git -C mgba checkout -q "$MGBA_COMMIT"
+echo "mgba $(git -C mgba rev-parse --short HEAD)" > /w/out/versions.txt
+
+step "mGBA libretro core (static)"
+if [ ! -f mgba/build-a64/mgba_libretro.a ]; then
+  cmake -S mgba -B mgba/build-a64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER=$CC -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ -DCMAKE_C_FLAGS="-O2 -mcpu=cortex-a53" \
+    -DBUILD_LIBRETRO=ON -DLIBRETRO_STATIC=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=OFF \
+    -DUSE_ZLIB=OFF -DUSE_PNG=OFF -DUSE_LIBZIP=OFF -DUSE_MINIZIP=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF -DUSE_LUA=OFF -DUSE_FFMPEG=OFF \
+    -DUSE_EPOXY=OFF -DUSE_DISCORD_RPC=OFF -DUSE_JSON_C=OFF -DUSE_EDITLINE=OFF -DUSE_DEBUGGERS=OFF >/build/mgba.log 2>&1 || { tail -30 /build/mgba.log; exit 1; }
+  make -C mgba/build-a64 mgba_libretro -j"$(nproc)" >>/build/mgba.log 2>&1 || { tail -30 /build/mgba.log; exit 1; }
+fi
+
+step "frontend and init (static)"
+$CC -O2 -Wall -static -o /build/cart /w/src/cart.c tinyalsa/src/pcm.c tinyalsa/src/mixer.c -Itinyalsa/include -Imgba/src/platform/libretro \
+  mgba/build-a64/mgba_libretro.a -lm -lpthread
+$CC -O2 -Wall -static -o /build/init /w/src/init.c
+aarch64-linux-gnu-strip /build/cart /build/init
+python3 /w/tools/mkcpio.py /w/out/initramfs.cpio /build/init /build/cart
+
+step "kernel"
+bash /w/kernel/build.sh /w/out/initramfs.cpio
+
+step "card image"
+rm -rf /build/img && mkdir -p /build/img/boot /build/img/extlinux
+cp /w/out/kernel/Image /build/img/boot/Image
+cp /w/out/kernel/rg28xx.dtb /build/img/boot/rg28xx.dtb
+APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 panic=5"
+# a debug build shows the kernel on the panel and on the USB serial console, and reboots (to muOS) on failure
+[ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug"
+cat > /build/img/extlinux/extlinux.conf <<EOF
+TIMEOUT 0
+DEFAULT onecart
+LABEL onecart
+  LINUX /boot/Image
+  FDT /boot/rg28xx.dtb
+  APPEND $APPEND
+EOF
+cp /w/card/* /build/img/ 2>/dev/null || true
+[ -n "${DEBUG_SECONDS:-}" ] && sed -i "s/^debug_seconds = .*/debug_seconds = $DEBUG_SECONDS/" /build/img/onecart.ini
+[ -f /w/out/rom.gba ] && cp /w/out/rom.gba "/build/img/${ROM_NAME:-game.gba}"
+# one FAT32 partition from 16 MiB (U-Boot lives in the gap before it on a slot-1 card)
+IMG=/w/out/onecart.img
+PART_MB=$(( $(du -sm /build/img | cut -f1) + 64 ))
+[ $PART_MB -lt 80 ] && PART_MB=80
+rm -f $IMG /build/part.img
+truncate -s $(( (16 + PART_MB) * 1024 * 1024 )) $IMG
+echo "16MiB,${PART_MB}MiB,c,*" | sfdisk -q --label dos $IMG
+truncate -s $(( PART_MB * 1024 * 1024 )) /build/part.img
+mkfs.vfat -F 32 -n CART /build/part.img >/dev/null
+export MTOOLS_SKIP_CHECK=1
+mcopy -s -i /build/part.img /build/img/* ::/
+dd if=/build/part.img of=$IMG bs=1M seek=16 conv=notrunc status=none
+rm -rf /build/img /build/part.img
+mdir -i $IMG@@16M ::/ | tail -n +4

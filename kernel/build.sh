@@ -1,0 +1,80 @@
+#!/bin/bash
+# OneCart's kernel: kernel.org 7.2 with ROCKNIX's H700 patches and configuration (the same base as MicroDeck), changed for a single-game boot:
+#  - OneCart's initramfs (init + frontend) built in: no initrd for the bootloader to load
+#  - the pad driver (rocknix-singleadc-joypad) built in instead of a module
+#  - the sunxi watchdog driver left out: it stops the watchdog U-Boot starts; OneCart feeds the watchdog itself (src/hwwdt.h)
+#  - a USB serial console (g_serial, ttyGS0): the kernel's messages reach the PC while developing
+# Runs inside the container started by tools/build.sh; the tree is kept in the onecart-kernel volume, so a changed initramfs only relinks.
+#   kernel/build.sh <initramfs.cpio>     -> /w/out/kernel/{Image,rg28xx.dtb}
+set -euo pipefail
+CPIO=${1:?initramfs cpio}
+KVER=7.2
+KSHA256=f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3
+ROCKNIX_COMMIT=cefc14339a4ae18c02bb69888f27835e50664b60
+JOYPAD_COMMIT=005033d1ddd8746c771f2c81f1174f2d892541c9
+JOYPAD_SHA256=7a9a90d9d25d48384771bf8fe7cfb53bba708b64aa4e56d44e71205a8bcc699a
+FW=/rocknix/overlay/usr/lib/kernel-overlays/base/lib/firmware
+K=/kbuild
+M=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
+step() { echo "== $(date +%H:%M:%S) $*"; }
+mkdir -p $K /w/out/kernel
+
+if [ ! -f $K/linux/.onecart-configured ]; then
+  step "kernel source $KVER"
+  [ -f $K/linux-$KVER.tar.xz ] || curl -fsSL -o $K/linux-$KVER.tar.xz https://www.kernel.org/pub/linux/kernel/v7.x/linux-$KVER.tar.xz
+  echo "$KSHA256  $K/linux-$KVER.tar.xz" | sha256sum -c -
+  rm -rf $K/linux && mkdir $K/linux && tar -xf $K/linux-$KVER.tar.xz -C $K/linux --strip-components=1
+
+  step "ROCKNIX patches"
+  [ -d $K/rocknix/.git ] || git clone -q --filter=blob:none --no-checkout https://github.com/ROCKNIX/distribution $K/rocknix
+  git -C $K/rocknix sparse-checkout set --no-cone /projects/ROCKNIX/packages/linux/patches /projects/ROCKNIX/devices/H700/patches/linux /projects/ROCKNIX/devices/H700/linux
+  git -C $K/rocknix checkout -q $ROCKNIX_COMMIT
+  RK=$K/rocknix/projects/ROCKNIX
+  for dir in $RK/packages/linux/patches/mainline $RK/packages/linux/patches/default $RK/packages/linux/patches/$KVER $RK/devices/H700/patches/linux; do
+    [ -d "$dir" ] || continue
+    for p in $(ls "$dir"/*.patch 2>/dev/null | sort); do
+      if grep -qE '^GIT binary patch$|^rename from|^rename to' "$p"; then
+        sed -e 's#@TARGET_CPU@#cortex-a53#g' -e 's#@DEVICE@#H700#g' "$p" | git -C $K/linux apply -p1
+      else
+        sed -e 's#@TARGET_CPU@#cortex-a53#g' -e 's#@DEVICE@#H700#g' "$p" | patch -d $K/linux -p1 --no-backup-if-mismatch -s
+      fi
+    done
+  done
+  rsync -a $RK/devices/H700/linux/dts/ $K/linux/arch/arm64/boot/dts/
+
+  step "pad driver, built in"
+  curl -fsSL -o $K/joypad.tar.gz https://github.com/hackbar/rocknix-joypad/archive/$JOYPAD_COMMIT.tar.gz
+  echo "$JOYPAD_SHA256  $K/joypad.tar.gz" | sha256sum -c -
+  rm -rf $K/joypad && mkdir $K/joypad && tar -xzf $K/joypad.tar.gz -C $K/joypad --strip-components=1
+  patch -d $K/joypad -p1 -s < /w/kernel/joypad-rumble-no-mutex.patch
+  cp $K/joypad/rocknix-singleadc-joypad.c $K/joypad/rocknix-joypad.h $K/linux/drivers/input/joystick/
+  echo 'obj-y += rocknix-singleadc-joypad.o' >> $K/linux/drivers/input/joystick/Makefile
+
+  step "panel firmware"
+  mkdir -p $K/linux/external-firmware/panels
+  cp -L $FW/panels/anbernic,rg28xx-panel.panel $K/linux/external-firmware/panels/
+
+  step "configuration"
+  cd $K/linux
+  cp $RK/devices/H700/linux/linux.aarch64.conf .config
+  scripts/config --set-str CONFIG_INITRAMFS_SOURCE /w/out/initramfs.cpio
+  scripts/config --set-str CONFIG_EXTRA_FIRMWARE "panels/anbernic,rg28xx-panel.panel"
+  scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR external-firmware
+  scripts/config --set-str CONFIG_DEFAULT_HOSTNAME onecart
+  scripts/config --set-str CONFIG_LOCALVERSION "-onecart"
+  scripts/config -d CONFIG_SUNXI_WATCHDOG
+  scripts/config -e CONFIG_USB_G_SERIAL -e CONFIG_U_SERIAL_CONSOLE
+  make "${M[@]}" olddefconfig </dev/null >/dev/null
+  for opt in USB_G_SERIAL U_SERIAL_CONSOLE; do grep -E "^CONFIG_$opt=y" .config || { echo "CONFIG_$opt did not stick"; grep -E "CONFIG_$opt" .config; exit 1; }; done
+  grep -q '^CONFIG_SUNXI_WATCHDOG=y' .config && { echo "the watchdog driver is still in"; exit 1; }
+  touch .onecart-configured
+fi
+
+cd $K/linux
+[ -f "$CPIO" ] && [ "$CPIO" != /w/out/initramfs.cpio ] && cp "$CPIO" /w/out/initramfs.cpio
+step "build"
+DTC_FLAGS=-@ make "${M[@]}" -j"$(nproc)" Image allwinner/sun50i-h700-anbernic-rg28xx.dtb >/tmp/kbuild.log 2>&1 || { tail -40 /tmp/kbuild.log; exit 1; }
+cp arch/arm64/boot/Image /w/out/kernel/Image
+cp arch/arm64/boot/dts/allwinner/sun50i-h700-anbernic-rg28xx.dtb /w/out/kernel/rg28xx.dtb
+cp .config /w/out/kernel/config
+ls -l /w/out/kernel/

@@ -1,0 +1,752 @@
+/* OneCart frontend: runs one game through a statically linked libretro core, straight on the framebuffer, ALSA and evdev.
+ *
+ * The card is the cartridge: the first ROM in the card's root is the game. Its battery save (<rom>.sav) and its resume state (<rom>.state) sit
+ * next to it. The resume state is loaded at start and written when the power button is pressed, then the handheld powers off.
+ *
+ *   cart <card dir>
+ */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <linux/watchdog.h>
+#include <math.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "libretro.h"
+#include <tinyalsa/asoundlib.h>
+
+/* ---------------------------------------------------------------- settings (card's onecart.ini) */
+
+static struct {
+    int rotate;            /* how the framebuffer is turned relative to the landscape picture: 0, 90, 180, 270 */
+    int scale_fill;        /* 1: as large as the panel allows keeping the aspect; 0: largest integer scale */
+    int volume;            /* 0..20 */
+    int brightness;        /* 0..20 */
+    int ff_speed;          /* frames per shown frame while fast-forwarding */
+    int rewind_seconds;    /* how far back rewind reaches */
+    int rewind_every;      /* frames between rewind snapshots */
+    int autosave_minutes;  /* resume state written this often as well (crash safety); 0 = only at power off */
+    int debug_seconds;     /* > 0: run this long, write a screenshot and the log, save, reboot (for testing without hands) */
+} cfg = { 270, 1, 14, 14, 4, 30, 6, 5, 0 };
+
+static char card[256], rom[512], sav[512], state[512], logpath[512], ini[512];
+static FILE *logfile;
+
+static double now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void logm(const char *fmt, ...)
+{
+    if (!logfile) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(logfile, "[%8.3f] ", now());
+    vfprintf(logfile, fmt, ap);
+    va_end(ap);
+    fputc('\n', logfile);
+    fflush(logfile);
+}
+
+static void read_ini(void)
+{
+    FILE *f = fopen(ini, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char key[64];
+        int v;
+        if (line[0] == '#' || line[0] == ';') continue;
+        if (sscanf(line, " %63[a-z_] = %d", key, &v) != 2) continue;
+        if (!strcmp(key, "rotate")) cfg.rotate = v;
+        else if (!strcmp(key, "scale_fill")) cfg.scale_fill = v;
+        else if (!strcmp(key, "volume")) cfg.volume = v;
+        else if (!strcmp(key, "brightness")) cfg.brightness = v;
+        else if (!strcmp(key, "ff_speed")) cfg.ff_speed = v;
+        else if (!strcmp(key, "rewind_seconds")) cfg.rewind_seconds = v;
+        else if (!strcmp(key, "rewind_every")) cfg.rewind_every = v;
+        else if (!strcmp(key, "autosave_minutes")) cfg.autosave_minutes = v;
+        else if (!strcmp(key, "debug_seconds")) cfg.debug_seconds = v;
+    }
+    fclose(f);
+}
+
+/* the user's volume and brightness survive power-offs: written back to the ini in place of the old lines */
+static void write_ini_levels(void)
+{
+    char buf[8192] = "";
+    FILE *f = fopen(ini, "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f))
+            if (strncmp(line, "volume", 6) && strncmp(line, "brightness", 10) && strlen(buf) + strlen(line) < sizeof buf - 64) strcat(buf, line);
+        fclose(f);
+    }
+    char tmp[600];
+    snprintf(tmp, sizeof tmp, "%s.tmp", ini);
+    f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "%svolume = %d\nbrightness = %d\n", buf, cfg.volume, cfg.brightness);
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    rename(tmp, ini);
+}
+
+/* ---------------------------------------------------------------- files */
+
+static void *slurp(const char *path, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    void *buf = n > 0 ? malloc(n) : NULL;
+    if (buf && fread(buf, 1, n, f) != (size_t)n) { free(buf); buf = NULL; }
+    fclose(f);
+    if (size) *size = buf ? n : 0;
+    return buf;
+}
+
+/* written to a temporary name, flushed to the card, then renamed over the old file: a power cut leaves either the old or the new one */
+static int store(const char *path, const void *data, size_t size)
+{
+    char tmp[600];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    const char *p = data;
+    size_t left = size;
+    while (left) {
+        ssize_t w = write(fd, p, left);
+        if (w <= 0) { close(fd); return -1; }
+        p += w;
+        left -= w;
+    }
+    fsync(fd);
+    close(fd);
+    if (rename(tmp, path)) return -1;
+    int dfd = open(card, O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) { fsync(dfd); close(dfd); }
+    return 0;
+}
+
+static int find_rom(void)
+{
+    static const char *exts[] = { ".gba", ".gbc", ".gb", NULL };
+    DIR *d = opendir(card);
+    if (!d) return -1;
+    struct dirent *e;
+    char best[256] = "";
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        const char *dot = strrchr(e->d_name, '.');
+        if (!dot) continue;
+        for (int i = 0; exts[i]; i++)
+            if (!strcasecmp(dot, exts[i]) && (!best[0] || strcmp(e->d_name, best) < 0)) snprintf(best, sizeof best, "%s", e->d_name);
+    }
+    closedir(d);
+    if (!best[0]) return -1;
+    snprintf(rom, sizeof rom, "%s/%s", card, best);
+    char base[512];
+    snprintf(base, sizeof base, "%s", rom);
+    char *dot = strrchr(base, '.');
+    if (dot) *dot = 0;
+    snprintf(sav, sizeof sav, "%s.sav", base);
+    snprintf(state, sizeof state, "%s.state", base);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- video: the framebuffer, turned and scaled in software */
+
+static int fb_fd = -1;
+static uint32_t *fb_mem;
+static struct fb_var_screeninfo vinfo;
+static int fb_w, fb_h, fb_stride, fb_pages, fb_page;
+static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
+
+static int fb_open(void)
+{
+    fb_fd = open("/dev/fb0", O_RDWR);
+    if (fb_fd < 0) return -1;
+    struct fb_fix_screeninfo finfo;
+    ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
+    vinfo.bits_per_pixel = 32;
+    vinfo.yres_virtual = vinfo.yres * 2;
+    if (ioctl(fb_fd, FBIOPUT_VSCREENINFO, &vinfo)) {
+        ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
+        vinfo.yres_virtual = vinfo.yres;
+    }
+    ioctl(fb_fd, FBIOGET_FSCREENINFO, &finfo);
+    ioctl(fb_fd, FBIOGET_VSCREENINFO, &vinfo);
+    fb_w = vinfo.xres;
+    fb_h = vinfo.yres;
+    fb_stride = finfo.line_length / 4;
+    fb_pages = vinfo.yres_virtual >= vinfo.yres * 2 ? 2 : 1;
+    fb_mem = mmap(NULL, finfo.line_length * vinfo.yres_virtual, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0);
+    if (fb_mem == MAP_FAILED) return -1;
+    memset(fb_mem, 0, finfo.line_length * vinfo.yres_virtual);
+    logm("fb %dx%d bpp %d stride %d pages %d", fb_w, fb_h, vinfo.bits_per_pixel, fb_stride, fb_pages);
+    return 0;
+}
+
+static inline uint32_t to_xrgb(const void *src, int i)
+{
+    if (pixfmt == RETRO_PIXEL_FORMAT_XRGB8888) return ((const uint32_t *)src)[i];
+    uint16_t p = ((const uint16_t *)src)[i];
+    uint32_t r, g, b;
+    if (pixfmt == RETRO_PIXEL_FORMAT_RGB565) { r = p >> 11; g = (p >> 5) & 63; b = p & 31; g = (g << 2) | (g >> 4); }
+    else { r = (p >> 10) & 31; g = (p >> 5) & 31; b = p & 31; g = (g << 3) | (g >> 2); }
+    r = (r << 3) | (r >> 2);
+    b = (b << 3) | (b >> 2);
+    return r << 16 | g << 8 | b;
+}
+
+/* overlay drawn over the picture: a level bar (volume, brightness) or a mark (fast-forward, rewind, saved) */
+static struct { int kind; int value; double until; } osd;
+enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_TURBO };
+
+static uint32_t frame_buf[640 * 480];   /* the landscape picture, before it is turned onto the panel */
+static int lw, lh;                       /* landscape size: the panel's long side across */
+
+static void osd_draw(void)
+{
+    if (osd.kind == OSD_NONE || now() > osd.until) { osd.kind = OSD_NONE; return; }
+    int bx = 20, by = 20;
+    switch (osd.kind) {
+    case OSD_VOLUME: case OSD_BRIGHTNESS: {
+        uint32_t col = osd.kind == OSD_VOLUME ? 0x40a0ff : 0xffd040;
+        for (int i = 0; i < 20; i++)
+            for (int y = 0; y < 14; y++)
+                for (int x = 0; x < 9; x++)
+                    frame_buf[(by + y) * lw + bx + i * 12 + x] = i < osd.value ? col : 0x303030;
+        break;
+    }
+    case OSD_FF: case OSD_REWIND: {
+        for (int t = 0; t < 2; t++)
+            for (int y = 0; y < 24; y++) {
+                int len = y < 12 ? y : 23 - y;
+                for (int x = 0; x <= len; x++) {
+                    int px = osd.kind == OSD_FF ? bx + t * 14 + x : bx + t * 14 + 12 - x;
+                    frame_buf[(by + y) * lw + px] = 0xffffff;
+                }
+            }
+        break;
+    }
+    case OSD_SAVED: case OSD_LOADED: case OSD_TURBO: {
+        uint32_t col = osd.kind == OSD_SAVED ? 0x40d060 : osd.kind == OSD_LOADED ? 0x40a0ff : 0xff6040;
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) frame_buf[(by + y) * lw + bx + x] = col;
+        break;
+    }
+    }
+}
+
+static void present(void)
+{
+    osd_draw();
+    uint32_t *dst = fb_mem + (fb_pages == 2 ? fb_page * fb_h * fb_stride : 0);
+    /* landscape (lx, ly) lands on the panel at rotated coordinates */
+    switch (cfg.rotate) {
+    case 90:
+        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = frame_buf + ly * lw; for (int lx = 0; lx < lw; lx++) dst[lx * fb_stride + (fb_w - 1 - ly)] = s[lx]; }
+        break;
+    case 270:
+        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = frame_buf + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - lx) * fb_stride + ly] = s[lx]; }
+        break;
+    case 180:
+        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = frame_buf + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - ly) * fb_stride + (fb_w - 1 - lx)] = s[lx]; }
+        break;
+    default:
+        for (int ly = 0; ly < lh; ly++) memcpy(dst + ly * fb_stride, frame_buf + ly * lw, lw * 4);
+    }
+    if (fb_pages == 2) {
+        vinfo.yoffset = fb_page * fb_h;
+        ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
+        fb_page ^= 1;
+    }
+}
+
+static int shown_once;
+static double first_frame_at;
+
+static void video_cb(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+    if (!data) return;  /* a duplicated frame: keep what is on the panel */
+    int bpp = pixfmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
+    int pitch_px = pitch / bpp;
+    int sw, sh;
+    if (cfg.scale_fill) {
+        sw = lw; sh = height * lw / width;
+        if (sh > lh) { sh = lh; sw = width * lh / height; }
+    } else {
+        int k = lw / width < lh / height ? lw / width : lh / height;
+        if (k < 1) k = 1;
+        sw = width * k; sh = height * k;
+    }
+    int ox = (lw - sw) / 2, oy = (lh - sh) / 2;
+    static int cleared_w, cleared_h;
+    if (cleared_w != sw || cleared_h != sh) { memset(frame_buf, 0, sizeof frame_buf); cleared_w = sw; cleared_h = sh; }
+    /* nearest neighbour; source column per destination column computed once per frame */
+    static int xmap[640];
+    for (int x = 0; x < sw; x++) xmap[x] = x * width / sw;
+    for (int y = 0; y < sh; y++) {
+        int sy = y * height / sh;
+        const uint8_t *row = (const uint8_t *)data + sy * pitch;
+        uint32_t *out = frame_buf + (oy + y) * lw + ox;
+        for (int x = 0; x < sw; x++) out[x] = to_xrgb(row, xmap[x]);
+        (void)pitch_px;
+    }
+    present();
+    if (!shown_once) { shown_once = 1; first_frame_at = now(); logm("first frame shown"); }
+}
+
+/* ---------------------------------------------------------------- audio: ALSA at the card's rate, resampled from the core's */
+
+static struct pcm *pcm;
+static double core_rate = 32768, out_rate = 48000;
+static int fast_forward;
+
+static int audio_open(void)
+{
+    struct pcm_config c = { .channels = 2, .rate = 48000, .period_size = 512, .period_count = 3, .format = PCM_FORMAT_S16_LE };
+    pcm = pcm_open(0, 0, PCM_OUT, &c);
+    if (!pcm || !pcm_is_ready(pcm)) { logm("pcm: %s", pcm ? pcm_get_error(pcm) : "open failed"); pcm = NULL; return -1; }
+    out_rate = c.rate;
+    return 0;
+}
+
+static int16_t abuf[8192 * 2];
+static size_t audio_batch_cb(const int16_t *data, size_t frames)
+{
+    if (!pcm || fast_forward) return frames;
+    double step = core_rate / out_rate;
+    static double pos;
+    size_t n = 0;
+    int gain = cfg.volume * cfg.volume;  /* 0..400, a rough loudness curve */
+    while (pos < frames && n < 8192) {
+        size_t i = (size_t)pos;
+        double f = pos - i;
+        size_t j = i + 1 < frames ? i + 1 : i;
+        for (int ch = 0; ch < 2; ch++) {
+            double v = data[i * 2 + ch] * (1 - f) + data[j * 2 + ch] * f;
+            v = v * gain / 400;
+            abuf[n * 2 + ch] = (int16_t)v;
+        }
+        n++;
+        pos += step;
+    }
+    pos -= frames;
+    if (n) pcm_writei(pcm, abuf, n);  /* blocks while the card's buffer is full: this paces emulation */
+    return frames;
+}
+
+static void audio_cb(int16_t l, int16_t r)
+{
+    int16_t s[2] = { l, r };
+    audio_batch_cb(s, 1);
+}
+
+/* the codec's own mixer: the "DAC" / "Line Out" stages are kept at 0 dB so the software volume is the only control */
+static void mixer_setup(void)
+{
+    struct mixer *m = mixer_open(0);
+    if (!m) return;
+    const char *names[] = { "DAC Playback Volume", "Line Out Playback Volume", "Speaker Playback Switch", "Line Out Playback Switch", "DAC Playback Switch", NULL };
+    for (int i = 0; names[i]; i++) {
+        struct mixer_ctl *c = mixer_get_ctl_by_name(m, names[i]);
+        if (!c) continue;
+        int n = mixer_ctl_get_num_values(c);
+        for (int k = 0; k < n; k++) mixer_ctl_set_value(c, k, mixer_ctl_get_range_max(c));
+    }
+    mixer_close(m);
+}
+
+/* ---------------------------------------------------------------- brightness */
+
+static char bl_path[256];
+static int bl_max;
+
+static void backlight_find(void)
+{
+    DIR *d = opendir("/sys/class/backlight");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)))
+        if (e->d_name[0] != '.') {
+            char p[256];
+            snprintf(p, sizeof p, "/sys/class/backlight/%s/max_brightness", e->d_name);
+            FILE *f = fopen(p, "r");
+            if (f) { if (fscanf(f, "%d", &bl_max) != 1) bl_max = 0; fclose(f); }
+            snprintf(bl_path, sizeof bl_path, "/sys/class/backlight/%s/brightness", e->d_name);
+            break;
+        }
+    closedir(d);
+}
+
+static void backlight_apply(void)
+{
+    if (!bl_path[0] || bl_max <= 0) return;
+    int v = cfg.brightness < 1 ? 1 : cfg.brightness;
+    int level = bl_max * v * v / 400;  /* perceptual curve */
+    if (level < 1) level = 1;
+    FILE *f = fopen(bl_path, "w");
+    if (f) { fprintf(f, "%d\n", level); fclose(f); }
+}
+
+/* ---------------------------------------------------------------- input */
+
+#define MAX_DEV 12
+static int in_fd[MAX_DEV], in_n;
+static uint8_t held[KEY_MAX + 1];
+static int turbo_a, turbo_b;
+static unsigned frame_no;
+
+static void input_open(void)
+{
+    for (int i = 0; i < 32 && in_n < MAX_DEV; i++) {
+        char p[64];
+        snprintf(p, sizeof p, "/dev/input/event%d", i);
+        int fd = open(p, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        char name[128] = "";
+        ioctl(fd, EVIOCGNAME(sizeof name), name);
+        logm("input %s: %s", p, name);
+        in_fd[in_n++] = fd;
+    }
+}
+
+static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+    if (port || device != RETRO_DEVICE_JOYPAD) return 0;
+    if (held[BTN_MODE]) return 0;  /* menu chords never reach the game */
+    switch (id) {
+    case RETRO_DEVICE_ID_JOYPAD_A: return held[BTN_EAST] && (!turbo_a || (frame_no / 3) % 2);
+    case RETRO_DEVICE_ID_JOYPAD_B: return held[BTN_SOUTH] && (!turbo_b || (frame_no / 3) % 2);
+    case RETRO_DEVICE_ID_JOYPAD_X: return held[BTN_NORTH];
+    case RETRO_DEVICE_ID_JOYPAD_Y: return held[BTN_WEST];
+    case RETRO_DEVICE_ID_JOYPAD_UP: return held[BTN_DPAD_UP];
+    case RETRO_DEVICE_ID_JOYPAD_DOWN: return held[BTN_DPAD_DOWN];
+    case RETRO_DEVICE_ID_JOYPAD_LEFT: return held[BTN_DPAD_LEFT];
+    case RETRO_DEVICE_ID_JOYPAD_RIGHT: return held[BTN_DPAD_RIGHT];
+    case RETRO_DEVICE_ID_JOYPAD_L: return held[BTN_TL];
+    case RETRO_DEVICE_ID_JOYPAD_R: return held[BTN_TR];
+    case RETRO_DEVICE_ID_JOYPAD_START: return held[BTN_START];
+    case RETRO_DEVICE_ID_JOYPAD_SELECT: return held[BTN_SELECT];
+    }
+    return 0;
+}
+
+static void input_poll_cb(void) {}
+
+/* ---------------------------------------------------------------- core plumbing */
+
+static char sysdir[512];
+static void core_log(enum retro_log_level level, const char *fmt, ...)
+{
+    if (!logfile || level < RETRO_LOG_WARN) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(logfile, "[%8.3f] core: ", now());
+    vfprintf(logfile, fmt, ap);
+    va_end(ap);
+    fflush(logfile);
+}
+
+static bool environ_cb(unsigned cmd, void *data)
+{
+    switch (cmd) {
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
+        enum retro_pixel_format f = *(const enum retro_pixel_format *)data;
+        if (f == RETRO_PIXEL_FORMAT_XRGB8888 || f == RETRO_PIXEL_FORMAT_RGB565 || f == RETRO_PIXEL_FORMAT_0RGB1555) { pixfmt = f; return true; }
+        return false;
+    }
+    case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        ((struct retro_log_callback *)data)->log = core_log;
+        return true;
+    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+        *(const char **)data = sysdir;
+        return true;
+    case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+        *(bool *)data = true;
+        return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {
+        struct retro_variable *v = data;
+        /* the GBA BIOS file is optional (gba_bios.bin in the card's root); without it the core's built-in replacement runs and skips the boot logo */
+        if (!strcmp(v->key, "mgba_skip_bios")) { v->value = "ON"; return true; }
+        if (!strcmp(v->key, "mgba_frameskip")) { v->value = "0"; return true; }
+        if (!strcmp(v->key, "mgba_idle_optimization")) { v->value = "Remove Known"; return true; }
+        return false;
+    }
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+        *(bool *)data = false;
+        return true;
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------- states */
+
+static size_t state_size;
+
+static int save_state(const char *path)
+{
+    size_t n = retro_serialize_size();
+    void *buf = malloc(n);
+    if (!buf) return -1;
+    int ok = retro_serialize(buf, n) && !store(path, buf, n);
+    free(buf);
+    logm("state -> %s: %s", path, ok ? "ok" : "FAILED");
+    return ok ? 0 : -1;
+}
+
+static int load_state(const char *path)
+{
+    size_t n;
+    void *buf = slurp(path, &n);
+    if (!buf) return -1;
+    int ok = retro_unserialize(buf, n);
+    free(buf);
+    logm("state <- %s: %s", path, ok ? "ok" : "FAILED");
+    return ok ? 0 : -1;
+}
+
+static void save_sram(void)
+{
+    size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    void *p = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    if (!n || !p) return;
+    store(sav, p, n);
+}
+
+static void load_sram(void)
+{
+    size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM), got;
+    void *p = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    void *buf = slurp(sav, &got);
+    if (buf && p && n) memcpy(p, buf, got < n ? got : n);
+    free(buf);
+}
+
+/* rewind: a ring of snapshots taken every few frames */
+static uint8_t *rw_ring;
+static int rw_slots, rw_head, rw_count;
+
+static void rewind_init(void)
+{
+    rw_slots = cfg.rewind_seconds * 60 / (cfg.rewind_every > 0 ? cfg.rewind_every : 6);
+    if (rw_slots <= 0 || !state_size) return;
+    size_t want = (size_t)rw_slots * state_size;
+    if (want > 160u << 20) { rw_slots = (160u << 20) / state_size; want = (size_t)rw_slots * state_size; }
+    rw_ring = malloc(want);
+    if (!rw_ring) rw_slots = 0;
+    logm("rewind: %d snapshots of %zu bytes", rw_slots, state_size);
+}
+
+static void rewind_push(void)
+{
+    if (!rw_ring) return;
+    retro_serialize(rw_ring + (size_t)rw_head * state_size, state_size);
+    rw_head = (rw_head + 1) % rw_slots;
+    if (rw_count < rw_slots) rw_count++;
+}
+
+static int rewind_pop(void)
+{
+    if (!rw_ring || !rw_count) return -1;
+    rw_head = (rw_head - 1 + rw_slots) % rw_slots;
+    rw_count--;
+    retro_unserialize(rw_ring + (size_t)rw_head * state_size, state_size);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the end of a session */
+
+static void screenshot(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", lw, lh);
+    for (int i = 0; i < lw * lh; i++) {
+        uint32_t p = frame_buf[i];
+        uint8_t rgb[3] = { p >> 16, p >> 8, p };
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+
+#include "hwwdt.h"
+
+static volatile sig_atomic_t stop_requested;
+static void on_signal(int s) { (void)s; stop_requested = 1; }
+
+static void finish(int how)
+{
+    hwwdt_feed();
+    save_state(state);
+    save_sram();
+    write_ini_levels();
+    logm("finished after %.1f s of play; powering %s", now() - first_frame_at, how == RB_AUTOBOOT ? "back up (reboot)" : "off");
+    if (logfile) fclose(logfile);
+    sync();
+    if (getpid() == 1 || getenv("ONECART_INIT")) reboot(how);
+    exit(0);
+}
+
+/* ---------------------------------------------------------------- main loop */
+
+int main(int argc, char **argv)
+{
+    double t0 = now();
+    snprintf(card, sizeof card, "%s", argc > 1 ? argv[1] : "/card");
+    snprintf(logpath, sizeof logpath, "%s/onecart.log", card);
+    snprintf(ini, sizeof ini, "%s/onecart.ini", card);
+    snprintf(sysdir, sizeof sysdir, "%s", card);
+    logfile = fopen(logpath, "w");
+    logm("onecart start (kernel up for %.3f s)", t0);
+    hwwdt_open();
+    hwwdt_feed();
+    read_ini();
+    signal(SIGTERM, on_signal);
+    signal(SIGINT, on_signal);
+    if (find_rom()) { logm("no ROM in %s", card); return 1; }
+    logm("rom %s", rom);
+
+    backlight_find();
+    backlight_apply();
+    if (fb_open()) { logm("no framebuffer"); return 1; }
+    int landscape = cfg.rotate == 90 || cfg.rotate == 270;
+    lw = landscape ? fb_h : fb_w;
+    lh = landscape ? fb_w : fb_h;
+    if (lw > 640) lw = 640;
+    if (lh > 480) lh = 480;
+
+    retro_set_environment(environ_cb);
+    retro_set_video_refresh(video_cb);
+    retro_set_audio_sample(audio_cb);
+    retro_set_audio_sample_batch(audio_batch_cb);
+    retro_set_input_poll(input_poll_cb);
+    retro_set_input_state(input_state_cb);
+    retro_init();
+
+    size_t rom_size;
+    void *rom_data = slurp(rom, &rom_size);
+    struct retro_game_info gi = { rom, rom_data, rom_size, NULL };
+    if (!rom_data || !retro_load_game(&gi)) { logm("the core refused the ROM"); return 1; }
+    struct retro_system_av_info av;
+    retro_get_system_av_info(&av);
+    core_rate = av.timing.sample_rate;
+    logm("core loaded: %ux%u at %.2f fps, audio %.0f Hz", av.geometry.base_width, av.geometry.base_height, av.timing.fps, core_rate);
+    hwwdt_feed();
+    load_sram();
+    state_size = retro_serialize_size();
+    int resumed = load_state(state) == 0;
+    logm("%s", resumed ? "resumed" : "fresh start");
+
+    hwwdt_feed();
+    mixer_setup();
+    audio_open();
+    input_open();
+    rewind_init();
+
+    double last_autosave = now(), last_sram = now();
+    uint8_t *sram = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    size_t sram_n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    uint8_t *sram_copy = sram_n ? malloc(sram_n) : NULL;
+    if (sram_copy) memcpy(sram_copy, sram, sram_n);
+    int rewinding = 0, ff_toggle = 0, power_down_pressed = 0;
+
+    while (!stop_requested) {
+        hwwdt_feed();
+        /* input: events update the held table; chords with the menu button act here */
+        for (int d = 0; d < in_n; d++) {
+            struct input_event ev[32];
+            ssize_t r;
+            while ((r = read(in_fd[d], ev, sizeof ev)) > 0)
+                for (size_t k = 0; k < (size_t)r / sizeof ev[0]; k++) {
+                    if (ev[k].type != EV_KEY || ev[k].code > KEY_MAX) continue;
+                    int code = ev[k].code, down = ev[k].value != 0, press = ev[k].value == 1;
+                    held[code] = down;
+                    if (code == KEY_POWER && press) power_down_pressed = 1;
+                    if (!press) continue;
+                    if (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN) {
+                        cfg.volume += code == KEY_VOLUMEUP ? 1 : -1;
+                        cfg.volume = cfg.volume < 0 ? 0 : cfg.volume > 20 ? 20 : cfg.volume;
+                        osd.kind = OSD_VOLUME; osd.value = cfg.volume; osd.until = now() + 1.2;
+                    }
+                    if (held[BTN_MODE]) {
+                        switch (code) {
+                        case BTN_DPAD_UP: case BTN_DPAD_DOWN:
+                            cfg.brightness += code == BTN_DPAD_UP ? 1 : -1;
+                            cfg.brightness = cfg.brightness < 1 ? 1 : cfg.brightness > 20 ? 20 : cfg.brightness;
+                            backlight_apply();
+                            osd.kind = OSD_BRIGHTNESS; osd.value = cfg.brightness; osd.until = now() + 1.2;
+                            break;
+                        case BTN_TR: ff_toggle = !ff_toggle; osd.kind = OSD_FF; osd.until = now() + (ff_toggle ? 1.0 : 0.3); break;
+                        case BTN_EAST: turbo_a = !turbo_a; osd.kind = OSD_TURBO; osd.until = now() + 0.8; break;
+                        case BTN_SOUTH: turbo_b = !turbo_b; osd.kind = OSD_TURBO; osd.until = now() + 0.8; break;
+                        case BTN_SELECT: { char p[600]; snprintf(p, sizeof p, "%s.1", state); if (!save_state(p)) { osd.kind = OSD_SAVED; osd.until = now() + 1; } break; }
+                        case BTN_START: { char p[600]; snprintf(p, sizeof p, "%s.1", state); if (!load_state(p)) { osd.kind = OSD_LOADED; osd.until = now() + 1; } break; }
+                        }
+                    }
+                }
+        }
+        if (power_down_pressed) finish(RB_POWER_OFF);
+
+        /* rewind (L2 held), fast-forward (R2 held, or toggled with Menu+R1) */
+        rewinding = held[BTN_TL2] && !held[BTN_MODE];
+        fast_forward = (held[BTN_TR2] && !held[BTN_MODE]) || ff_toggle;
+        if (rewinding) {
+            if (!rewind_pop()) { osd.kind = OSD_REWIND; osd.until = now() + 0.2; }
+            int saved_ff = fast_forward;
+            fast_forward = 1;  /* no sound while running backwards */
+            retro_run();
+            fast_forward = saved_ff;
+            usleep(16000);
+        } else {
+            int runs = fast_forward ? (cfg.ff_speed > 1 ? cfg.ff_speed : 2) : 1;
+            for (int i = 0; i < runs; i++) {
+                frame_no++;
+                if (cfg.rewind_every > 0 && frame_no % cfg.rewind_every == 0) rewind_push();
+                retro_run();
+            }
+            if (fast_forward) { osd.kind = OSD_FF; if (osd.until < now() + 0.1) osd.until = now() + 0.1; }
+        }
+
+        double t = now();
+        /* battery save written when the game changed it (checked every few seconds) */
+        if (sram_copy && t - last_sram > 3) {
+            last_sram = t;
+            if (memcmp(sram_copy, sram, sram_n)) { memcpy(sram_copy, sram, sram_n); save_sram(); logm("battery save written"); }
+        }
+        if (cfg.autosave_minutes > 0 && t - last_autosave > cfg.autosave_minutes * 60) { last_autosave = t; save_state(state); }
+        if (cfg.debug_seconds > 0 && t - first_frame_at > cfg.debug_seconds && shown_once) {
+            char p[600];
+            snprintf(p, sizeof p, "%s/onecart-screen.ppm", card);
+            screenshot(p);
+            finish(RB_AUTOBOOT);
+        }
+    }
+    finish(RB_POWER_OFF);
+    return 0;
+}

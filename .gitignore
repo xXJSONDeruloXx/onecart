@@ -1,0 +1,7 @@
+out/
+cache/
+*.gba
+*.gb
+*.gbc
+*.sav
+*.state*
