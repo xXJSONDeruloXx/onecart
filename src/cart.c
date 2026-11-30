@@ -453,9 +453,10 @@ static unsigned underruns;   /* audio gaps, logged with the frame times every ha
 static int audio_open(void)
 {
     struct pcm_config c = { .channels = 2, .rate = 48000, .period_size = 512, .period_count = 3, .format = PCM_FORMAT_S16_LE };
-    pcm = pcm_open(0, 0, PCM_OUT, &c);
-    if (!pcm || !pcm_is_ready(pcm)) { logm("pcm: %s", pcm ? pcm_get_error(pcm) : "open failed"); pcm = NULL; return -1; }
+    struct pcm *p = pcm_open(0, 0, PCM_OUT, &c);
+    if (!p || !pcm_is_ready(p)) { logm("pcm: %s", p ? pcm_get_error(p) : "open failed"); return -1; }
     out_rate = c.rate;
+    __atomic_store_n(&pcm, p, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -519,6 +520,20 @@ static void mixer_setup(void)
 /* ---------------------------------------------------------------- brightness */
 
 static char bl_path[256];
+/* the codec takes most of a second to power up: it is opened on this thread while the game starts (paced by the clock until then) */
+static pthread_t audio_thread;
+static int audio_thread_started;
+
+static void *audio_start(void *unused)
+{
+    (void)unused;
+    double t0 = now();
+    mixer_setup();
+    audio_open();
+    logm("sound ready after %.0f ms", (now() - t0) * 1000);
+    return NULL;
+}
+
 static int bl_max;
 
 static void backlight_find(void)
@@ -672,13 +687,6 @@ static int load_state(const char *path)
     return ok ? 0 : -1;
 }
 
-static void save_sram(void)
-{
-    size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-    void *p = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    if (!n || !p) return;
-    store(sav, p, n);
-}
 
 /* card writes during play: done on this thread, from copies, so the game never waits for the card (each would cost frames and audio).
  * Newer data replaces what is still waiting. writer_flush() waits until everything is on the card. */
@@ -821,6 +829,7 @@ static void finish(int how)
     }
     tube = 0;
     present();
+    if (audio_thread_started) pthread_join(audio_thread, NULL);
     if (pcm) { pcm_close(pcm); pcm = NULL; }
     /* background writes still running would otherwise land after these, with older data */
     writer_flush();
@@ -1029,6 +1038,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);
     signal(SIGUSR2, on_menu_signal);
+    if (!getenv("ONECART_HEADLESS")) audio_thread_started = !pthread_create(&audio_thread, NULL, audio_start, NULL);
     signal(SIGINT, on_signal);
     if (find_rom()) { logm("no ROM in %s", card); return 1; }
     logm("rom %s", rom);
@@ -1092,7 +1102,7 @@ int main(int argc, char **argv)
         /* sound (the codec takes a while to power up) and the rewind buffer only once the first frame is on the panel */
         if (shown_once && !devices_ready) {
             devices_ready = 1;
-            if (!headless) { mixer_setup(); audio_open(); }
+
             rewind_init();
         }
         hwwdt_feed();
@@ -1185,6 +1195,14 @@ int main(int argc, char **argv)
             if (fast_forward) { osd.kind = OSD_FF; if (osd.until < now() + 0.1) osd.until = now() + 0.1; }
         }
 
+        /* until the sound card is ready (it paces the game once it is), the clock does */
+        if (!__atomic_load_n(&pcm, __ATOMIC_ACQUIRE) && !headless && !fast_forward) {
+            static double next_frame;
+            double tn = now();
+            if (next_frame < tn - 0.1) next_frame = tn;
+            next_frame += 1 / 59.7275;
+            if (next_frame > tn) usleep((useconds_t)((next_frame - tn) * 1e6));
+        }
         double t = now();
         /* loop time: one shown frame (several while fast-forwarding); the worst of each half minute is logged with the audio gaps */
         static double last_t, worst_ms, stats_at;
