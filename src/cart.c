@@ -271,6 +271,8 @@ static void *flipper(void *arg)
         else refresh_count(t);
         pthread_mutex_lock(&flip_lock);
         flip_ms += (t - t0) * 1000;
+        static int first_flip;
+        if (!first_flip++) logm("first flip on the panel (it waited %.0f ms)", (t - t0) * 1000);
         page_shown = page_flipping;
         page_flipping = -1;
         flips++;
@@ -458,10 +460,21 @@ static const uint32_t *tube_compose(void)
     return tube_buf;
 }
 
-/* a landscape picture onto the panel */
-static void blit(const uint32_t *src)
+/* Until the display driver has settled (its first mode set runs into the game's first frames, and a display probe held back meanwhile
+ * then puts the panel on page 0), every frame goes to all three pages: whichever page the kernel shows is the game, never a black one. */
+static double started_at;
+static void draw_pages(void (*draw)(uint32_t *dst, const uint32_t *src), const uint32_t *src)
 {
     uint32_t *dst = draw_page();
+    draw(dst, src);
+    if (fb_pages == 3 && now() - started_at < 2.0)
+        for (int k = 1; k < 3; k++) draw(fb_mem + (size_t)((fb_page + k) % 3) * fb_h * fb_stride, src);
+    page_done();
+}
+
+/* a landscape picture onto the panel */
+static void blit_to(uint32_t *dst, const uint32_t *src)
+{
     /* landscape (lx, ly) lands on the panel at rotated coordinates */
     switch (cfg.rotate) {
     case 90:
@@ -477,7 +490,11 @@ static void blit(const uint32_t *src)
     default:
         for (int ly = 0; ly < lh; ly++) memcpy(dst + ly * fb_stride, src + ly * lw, lw * 4);
     }
-    page_done();
+}
+
+static void blit(const uint32_t *src)
+{
+    draw_pages(blit_to, src);
 }
 
 static void present(void)
@@ -523,10 +540,8 @@ static void render_frame_buf(void)
 
 /* scaled and turned onto a 270-degree panel in one pass, panel rows in order (the framebuffer is uncached memory, where only sequential
  * writes are fast); the letterbox is written black each time */
-static void draw_direct(void)
+static void draw_direct_to(uint32_t *dst, const uint32_t *unused)
 {
-    layout();
-    uint32_t *dst = draw_page();
     for (int lx = 0; lx < lw; lx++) {
         uint32_t *d = dst + (fb_h - 1 - lx) * fb_stride;
         int px = lx - pic_x;
@@ -536,14 +551,17 @@ static void draw_direct(void)
         for (int y = 0; y < pic_h; y++) d[pic_y + y] = col[ymap[y] * src_w];
         for (int ly = pic_y + pic_h; ly < lh; ly++) d[ly] = 0;
     }
-    page_done();
+}
+
+static void draw_direct(void)
+{
+    layout();
+    draw_pages(draw_direct_to, NULL);
 }
 
 /* the same for a landscape panel (rotate 0): panel rows are picture rows */
-static void draw_direct_landscape(void)
+static void draw_direct_landscape_to(uint32_t *dst, const uint32_t *unused)
 {
-    layout();
-    uint32_t *dst = draw_page();
     for (int ly = 0; ly < lh; ly++) {
         uint32_t *d = dst + ly * fb_stride;
         int py = ly - pic_y;
@@ -553,7 +571,12 @@ static void draw_direct_landscape(void)
         for (int x = 0; x < pic_w; x++) d[pic_x + x] = row[xmap[x]];
         for (int x = pic_x + pic_w; x < lw; x++) d[x] = 0;
     }
-    page_done();
+}
+
+static void draw_direct_landscape(void)
+{
+    layout();
+    draw_pages(draw_direct_landscape_to, NULL);
 }
 
 static int shown_once;
@@ -1194,6 +1217,7 @@ static int menu(void)
 int main(int argc, char **argv)
 {
     double t0 = now();
+    started_at = t0;
     snprintf(card, sizeof card, "%s", argc > 1 ? argv[1] : "/card");
     snprintf(gamedir, sizeof gamedir, "%s", argc > 2 ? argv[2] : card);
     snprintf(logpath, sizeof logpath, "%s/onecart.log", card);
