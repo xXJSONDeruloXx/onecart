@@ -25,10 +25,21 @@ cp "$ROM" "$card/"
 name=$(basename "$ROM")
 base=${name%.*}
 path() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
-# one power cycle: frames, then the power-off path; prints the frontend's log
+# on Linux the card's files must stay this user's, so the checks below can replace them
+user=()
+[ "$(uname -s)" = Linux ] && user=(--user "$(id -u):$(id -g)")
+# one power cycle: frames, then the power-off path; prints the frontend's log. Under heavy load qemu has been seen (about once in a
+# hundred runs) to keep the process alive after the frontend finished; a run gets two minutes, and the checks read the log.
 run() {
-  MSYS_NO_PATHCONV=1 docker run --rm --platform linux/arm64 -e ONECART_HEADLESS=${FRAMES:-240} -v "$(path "$PWD/out"):/o:ro" \
-    -v "$(path "$card"):/card" -v "$(path "$slot2"):/slot2" $BUSYBOX /o/cart /card "$@" >/dev/null 2>&1 || true
+  local name=onecart-test-$$-$RANDOM
+  MSYS_NO_PATHCONV=1 docker run -d --name $name "${user[@]}" --platform linux/arm64 -e ONECART_HEADLESS=${FRAMES:-240} \
+    -v "$(path "$PWD/out"):/o:ro" -v "$(path "$card"):/card" -v "$(path "$slot2"):/slot2" $BUSYBOX /o/cart /card "$@" >/dev/null
+  for _ in $(seq 1 120); do
+    [ "$(docker inspect -f '{{.State.Running}}' $name)" = false ] && break
+    sleep 1
+  done
+  [ "$(docker inspect -f '{{.State.Running}}' $name)" = false ] || { echo "(the container outlived its run: stopped)" >&2; docker kill $name >/dev/null; }
+  docker rm -f $name >/dev/null 2>&1 || true
   cat "$card/onecart.log"
 }
 fail() { echo "FAIL: $*"; exit 1; }
