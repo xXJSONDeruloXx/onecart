@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  userspace:
+    # the frontend and init: unit tests, the arm64 build, and the headless power-cycle tests under qemu (the kernel and boot loaders need
+    # ROCKNIX's firmware and are built on the release machine)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Unit tests
+        run: bash tools/unit-test.sh
+      - name: Build the frontend and init
+        run: ONLY=userspace bash tools/build.sh
+      - name: Headless tests under qemu
+        run: bash tools/test.sh

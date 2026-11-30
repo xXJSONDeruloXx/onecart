@@ -1,42 +1,115 @@
 #!/bin/bash
-# Runs the built frontend (out/cart) headless under qemu on this machine: a first run starts the game and saves a state at "power-off", a
-# second run must resume from it, and a game on a second card (slot 2) must run from there. Needs a ROM:  ROM=/path/to/game.gba tools/test.sh
+# Runs the built frontend (out/cart) headless under qemu on this machine and checks what a cartridge promises:
+#  - a first run starts fresh and saves a state at "power-off"; every later run resumes from it (several power cycles)
+#  - the battery save reaches the card
+#  - a corrupted or cut-off state is refused, the game starts from its battery save, and power-off writes a good state again
+#  - a state that cannot be written is reported, leaves no temporary file and does not stop the power-off
+#  - a hand-edited onecart.ini with nonsense in it is read safely, and written back with its comments and in range
+#  - no ROM: the gameless screen; a game on a second card (slot 2) runs from there, its saves beside it
+# ROM defaults to a generated test program (tools/mkrom.py); a real game works too:  ROM=/path/to/game.gba tools/test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${ROM:?ROM=/path/to/game.gba}"
-[ -f out/cart ] || { echo "no out/cart: run tools/build.sh first"; exit 1; }
-card=$(mktemp -d)
-trap 'rm -rf "$card"' EXIT
+[ -f out/cart ] || { echo "no out/cart: run ONLY=userspace tools/build.sh first"; exit 1; }
+BUSYBOX=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+card=$work/card slot2=$work/slot2
+mkdir -p "$card" "$slot2"
+if [ -z "${ROM:-}" ]; then
+  python3 tools/mkrom.py "$work/OneCart Test.gba" 2>/dev/null || python tools/mkrom.py "$work/OneCart Test.gba"
+  ROM="$work/OneCart Test.gba"
+  generated=1
+fi
 cp card/onecart.ini "$card/"
 cp "$ROM" "$card/"
+name=$(basename "$ROM")
+base=${name%.*}
 path() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
+# one power cycle: frames, then the power-off path; prints the frontend's log
 run() {
-  MSYS_NO_PATHCONV=1 docker run --rm --platform linux/arm64 -e ONECART_HEADLESS=240 -v "$(path "$PWD/out"):/o:ro" -v "$(path "$card"):/card" \
-    busybox:1.36 /o/cart /card
+  MSYS_NO_PATHCONV=1 docker run --rm --platform linux/arm64 -e ONECART_HEADLESS=${FRAMES:-240} -v "$(path "$PWD/out"):/o:ro" \
+    -v "$(path "$card"):/card" -v "$(path "$slot2"):/slot2" $BUSYBOX /o/cart /card "$@" >/dev/null 2>&1 || true
   cat "$card/onecart.log"
 }
 fail() { echo "FAIL: $*"; exit 1; }
+has() { grep -q "$1" "$work/log" || fail "$2"; }
+lacks() { ! grep -q "$1" "$work/log" || fail "$2"; }
+no_tmp() { ! ls "$1"/*.tmp >/dev/null 2>&1 || fail "temporary file left on the card: $(ls "$1"/*.tmp)"; }
 
 echo "== first run"
-run | tee "$card/run1.txt"
-grep -q "fresh start" "$card/run1.txt" || fail "first run did not start fresh"
-grep -q "state -> .*: ok" "$card/run1.txt" || fail "no state saved at power-off"
-ls "$card"/*.state >/dev/null || fail "no .state file"
+run > "$work/log"; cat "$work/log"
+has "fresh start" "first run did not start fresh"
+has "state -> .*: ok" "no state saved at power-off"
+[ -s "$card/$base.state" ] || fail "no .state file"
+no_tmp "$card"
 
-echo "== second run"
-run | tee "$card/run2.txt"
-grep -q "resumed" "$card/run2.txt" || fail "second run did not resume from the state"
-grep -q "state -> .*: ok" "$card/run2.txt" || fail "no state saved at the second power-off"
+echo "== power cycles: each run resumes"
+for i in 1 2 3; do
+  run > "$work/log"
+  has "resumed" "run $i did not resume from the state"
+  has "state -> .*: ok" "run $i saved no state at power-off"
+done
+no_tmp "$card"
+
+if [ -n "${generated:-}" ]; then
+  echo "== battery save"
+  [ -s "$card/$base.sav" ] || fail "no .sav on the card"
+  lacks "battery save -> " "a battery save failed"
+fi
+
+echo "== a corrupted state"
+cp "$card/$base.state" "$work/good.state"
+head -c 4096 /dev/urandom > "$card/$base.state"
+run > "$work/log"; grep -E "state|start|resumed" "$work/log"
+lacks "resumed" "resumed from a corrupted state"
+has "state -> .*: ok" "no good state written after the corrupted one"
+run > "$work/log"
+has "resumed" "the state written after a corrupted one does not resume"
+
+echo "== a cut-off state"
+head -c 1000 "$work/good.state" > "$card/$base.state"
+run > "$work/log"
+lacks "resumed" "resumed from a cut-off state"
+has "state -> .*: ok" "no good state written after the cut-off one"
+
+echo "== a state that cannot be written"
+rm "$card/$base.state"
+mkdir "$card/$base.state" && touch "$card/$base.state/x"
+run > "$work/log"; grep -E "state ->|finished" "$work/log"
+has "state -> .*\.state: Is a directory" "the failed state write was not reported"
+has "finished after" "the power-off did not finish after a failed write"
+no_tmp "$card"
+rm -rf "$card/$base.state"
+
+echo "== a hand-edited onecart.ini with nonsense in it"
+cat > "$card/onecart.ini" <<'EOF'
+# my notes
+volume = 999
+brightness = -4
+rotate = sideways
+scale_fill = 12
+this line means nothing
+ghosting=7
+autosave_minutes = 0
+EOF
+run > "$work/log"
+has "fresh start\|resumed" "the game did not start with a bad onecart.ini"
+grep -qx "volume = 20" "$card/onecart.ini" || fail "volume not brought into range: $(cat "$card/onecart.ini")"
+grep -qx "brightness = 1" "$card/onecart.ini" || fail "brightness not brought into range"
+grep -qx "ghosting = 3" "$card/onecart.ini" || fail "ghosting not brought into range"
+grep -qx "# my notes" "$card/onecart.ini" && grep -qx "this line means nothing" "$card/onecart.ini" || fail "lines of the player's own were lost"
+cp card/onecart.ini "$card/"
+
+echo "== no ROM: the gameless screen"
+mkdir "$work/away" && mv "$card/$name" "$work/away/"
+run > "$work/log"
+has "headless: gameless screen drawn" "no gameless screen without a ROM"
 
 echo "== a game on a second card (slot 2): it runs from there, its saves beside it; settings and the log stay on the system card"
-slot2=$(mktemp -d)
-trap 'rm -rf "$card" "$slot2"' EXIT
-rm -f "$card"/*.gba "$card"/*.gb "$card"/*.gbc
-cp "$ROM" "$slot2/"
-MSYS_NO_PATHCONV=1 docker run --rm --platform linux/arm64 -e ONECART_HEADLESS=240 -v "$(path "$PWD/out"):/o:ro" -v "$(path "$card"):/card"   -v "$(path "$slot2"):/slot2" busybox:1.36 /o/cart /card /slot2
-cat "$card/onecart.log" | tee "$card/run3.txt"
-grep -q "rom /slot2/" "$card/run3.txt" || fail "the game was not taken from the second card"
-grep -q "fresh start" "$card/run3.txt" || fail "the second card's game did not start fresh"
-ls "$slot2"/*.state >/dev/null || fail "no .state on the second card"
+cp "$work/away/$name" "$slot2/"
+run /slot2 > "$work/log"
+has "rom /slot2/" "the game was not taken from the second card"
+has "fresh start" "the second card's game did not start fresh"
+[ -s "$slot2/$base.state" ] || fail "no .state on the second card"
 [ ! -f "$slot2/onecart.log" ] && [ ! -f "$slot2/onecart.ini" ] || fail "settings or log written to the second card"
 echo "PASS"
