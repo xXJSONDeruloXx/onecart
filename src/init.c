@@ -260,6 +260,15 @@ static void shell(void)
             fprintf(out, "probe %d\n", ok);
         } else if (!strcmp(cmd, "hold")) { close(open("/hold", O_CREAT | O_WRONLY, 0644)); fprintf(out, "OK holding\n"); }
         else if (!strcmp(cmd, "release")) { unlink("/hold"); fprintf(out, "OK released\n"); }
+        else if (!strcmp(cmd, "set")) {
+            /* set PATH VALUE: writes VALUE into PATH as it is (sysfs knobs) */
+            char value[128] = "";
+            sscanf(line, "%*s %*s %127s", value);
+            int f = open(arg, O_WRONLY);
+            int ok = f >= 0 && write(f, value, strlen(value)) == (ssize_t)strlen(value);
+            fprintf(out, ok ? "OK\n" : "ERR %s\n", strerror(errno));
+            if (f >= 0) close(f);
+        }
         else if (!strcmp(cmd, "menu")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR2) ? "OK\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "restart")) fprintf(out, cart_pid && !kill(cart_pid, SIGUSR1) ? "OK saving and restarting\n" : "ERR no frontend\n");
         else if (!strcmp(cmd, "reset")) { fprintf(out, "OK resetting\n"); sync(); hwwdt_reset_now(); fprintf(out, "ERR still here\n"); }

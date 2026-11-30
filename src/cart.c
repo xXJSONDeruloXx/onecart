@@ -14,6 +14,7 @@
 #include <linux/watchdog.h>
 #include <math.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -54,6 +55,8 @@ static double now(void)
     clock_gettime(CLOCK_BOOTTIME, &ts);
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
+
+static double audio_wait_ms, present_ms;  /* time spent waiting for the sound card, and drawing to the panel (for the stats log) */
 
 static void logm(const char *fmt, ...)
 {
@@ -243,7 +246,6 @@ static inline uint32_t to_xrgb(const void *src, int i)
 /* overlay drawn over the picture: a level bar (volume, brightness) or a mark (fast-forward, rewind, saved) */
 static struct { int kind; int value; double until; } osd;
 enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_TURBO, OSD_RESET };
-static int osd_shown;   /* an overlay was drawn: its pixels are cleared once it is over (the letterbox is not redrawn by the game) */
 
 static uint32_t frame_buf[640 * 480];   /* the landscape picture, before it is turned onto the panel */
 static int lw, lh;                       /* landscape size: the panel's long side across */
@@ -251,7 +253,6 @@ static int lw, lh;                       /* landscape size: the panel's long sid
 static void osd_draw(void)
 {
     if (osd.kind == OSD_NONE || now() > osd.until) { osd.kind = OSD_NONE; return; }
-    osd_shown = 1;
     int bx = 20, by = 20;
     switch (osd.kind) {
     case OSD_VOLUME: case OSD_BRIGHTNESS: {
@@ -331,10 +332,11 @@ static void blit(const uint32_t *src)
     /* landscape (lx, ly) lands on the panel at rotated coordinates */
     switch (cfg.rotate) {
     case 90:
-        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = src + ly * lw; for (int lx = 0; lx < lw; lx++) dst[lx * fb_stride + (fb_w - 1 - ly)] = s[lx]; }
+        for (int lx = 0; lx < lw; lx++) { uint32_t *d = dst + lx * fb_stride + fb_w - 1; const uint32_t *s = src + lx; for (int ly = 0; ly < lh; ly++) d[-ly] = s[ly * lw]; }
         break;
     case 270:
-        for (int ly = 0; ly < lh; ly++) { const uint32_t *s = src + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - lx) * fb_stride + ly] = s[lx]; }
+        /* panel rows in order: the framebuffer is uncached (write-combined) memory, where only sequential writes are fast */
+        for (int lx = 0; lx < lw; lx++) { uint32_t *d = dst + (fb_h - 1 - lx) * fb_stride; const uint32_t *s = src + lx; for (int ly = 0; ly < lh; ly++) d[ly] = s[ly * lw]; }
         break;
     case 180:
         for (int ly = 0; ly < lh; ly++) { const uint32_t *s = src + ly * lw; for (int lx = 0; lx < lw; lx++) dst[(fb_h - 1 - ly) * fb_stride + (fb_w - 1 - lx)] = s[lx]; }
@@ -355,42 +357,82 @@ static void present(void)
     blit(tube_compose());
 }
 
+/* the core's last frame at its own size, already converted: scaled onto the panel each frame, and into frame_buf when something is
+ * drawn over it (the menu, the volume bar, the power-off effect) */
+static uint32_t src_buf[256 * 224];
+static int src_w, src_h;
+static int pic_w, pic_h, pic_x, pic_y;   /* the scaled picture's size and place in the landscape screen */
+static int xmap[640], ymap[480];
+
+static void layout(void)
+{
+    if (!src_w || !src_h) return;
+    if (cfg.scale_fill) {
+        pic_w = lw; pic_h = src_h * lw / src_w;
+        if (pic_h > lh) { pic_h = lh; pic_w = src_w * lh / src_h; }
+    } else {
+        int k = lw / src_w < lh / src_h ? lw / src_w : lh / src_h;
+        if (k < 1) k = 1;
+        pic_w = src_w * k; pic_h = src_h * k;
+    }
+    pic_x = (lw - pic_w) / 2;
+    pic_y = (lh - pic_h) / 2;
+    for (int x = 0; x < pic_w; x++) xmap[x] = x * src_w / pic_w;
+    for (int y = 0; y < pic_h; y++) ymap[y] = y * src_h / pic_h;
+}
+
+static void render_frame_buf(void)
+{
+    layout();
+    memset(frame_buf, 0, (size_t)lw * lh * 4);
+    for (int y = 0; y < pic_h; y++) {
+        const uint32_t *row = src_buf + ymap[y] * src_w;
+        uint32_t *out = frame_buf + (pic_y + y) * lw + pic_x;
+        for (int x = 0; x < pic_w; x++) out[x] = row[xmap[x]];
+    }
+}
+
+/* scaled and turned onto a 270-degree panel in one pass, panel rows in order (the framebuffer is uncached memory, where only sequential
+ * writes are fast); the letterbox is written black each time */
+static void draw_direct(void)
+{
+    layout();
+    uint32_t *dst = fb_mem + (fb_pages == 2 ? fb_page * fb_h * fb_stride : 0);
+    for (int lx = 0; lx < lw; lx++) {
+        uint32_t *d = dst + (fb_h - 1 - lx) * fb_stride;
+        int px = lx - pic_x;
+        if (px < 0 || px >= pic_w) { memset(d, 0, (size_t)lh * 4); continue; }
+        const uint32_t *col = src_buf + xmap[px];
+        for (int ly = 0; ly < pic_y; ly++) d[ly] = 0;
+        for (int y = 0; y < pic_h; y++) d[pic_y + y] = col[ymap[y] * src_w];
+        for (int ly = pic_y + pic_h; ly < lh; ly++) d[ly] = 0;
+    }
+    if (fb_pages == 2) {
+        vinfo.yoffset = fb_page * fb_h;
+        ioctl(fb_fd, FBIOPAN_DISPLAY, &vinfo);
+        fb_page ^= 1;
+    }
+}
+
 static int shown_once;
 static double first_frame_at;
 
 static void video_cb(const void *data, unsigned width, unsigned height, size_t pitch)
 {
     if (!data) return;  /* a duplicated frame: keep what is on the panel */
-    int bpp = pixfmt == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2;
-    int pitch_px = pitch / bpp;
-    int sw, sh;
-    if (cfg.scale_fill) {
-        sw = lw; sh = height * lw / width;
-        if (sh > lh) { sh = lh; sw = width * lh / height; }
-    } else {
-        int k = lw / width < lh / height ? lw / width : lh / height;
-        if (k < 1) k = 1;
-        sw = width * k; sh = height * k;
+    if (width * height > sizeof src_buf / sizeof src_buf[0]) return;
+    for (unsigned y = 0; y < height; y++) {
+        const uint8_t *row = (const uint8_t *)data + y * pitch;
+        uint32_t *out = src_buf + y * width;
+        for (unsigned x = 0; x < width; x++) out[x] = to_xrgb(row, x);
     }
-    int ox = (lw - sw) / 2, oy = (lh - sh) / 2;
-    static int cleared_w, cleared_h;
-    if (cleared_w != sw || cleared_h != sh) { memset(frame_buf, 0, sizeof frame_buf); cleared_w = sw; cleared_h = sh; }
-    /* the overlay is over: wipe its area before the game draws, so the letterbox part does not stay */
-    if (osd_shown && osd.kind == OSD_NONE) {
-        for (int y = 20; y < 48 && y < lh; y++) memset(frame_buf + y * lw + 20, 0, 250 * 4);
-        osd_shown = 0;
-    }
-    /* nearest neighbour; source column per destination column computed once per frame */
-    static int xmap[640];
-    for (int x = 0; x < sw; x++) xmap[x] = x * width / sw;
-    for (int y = 0; y < sh; y++) {
-        int sy = y * height / sh;
-        const uint8_t *row = (const uint8_t *)data + sy * pitch;
-        uint32_t *out = frame_buf + (oy + y) * lw + ox;
-        for (int x = 0; x < sw; x++) out[x] = to_xrgb(row, xmap[x]);
-        (void)pitch_px;
-    }
-    present();
+    src_w = width;
+    src_h = height;
+    double p0 = now();
+    /* while nothing is drawn over the game, it goes straight to the panel; overlays and effects are composed in frame_buf first */
+    if (cfg.rotate == 270 && osd.kind == OSD_NONE && tube >= 1) draw_direct();
+    else { render_frame_buf(); present(); }
+    present_ms += (now() - p0) * 1000;
     if (!shown_once) {
         shown_once = 1;
         first_frame_at = now();
@@ -406,6 +448,7 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
 static struct pcm *pcm;
 static double core_rate = 32768, out_rate = 48000;
 static int fast_forward;
+static unsigned underruns;   /* audio gaps, logged with the frame times every half minute */
 
 static int audio_open(void)
 {
@@ -437,7 +480,18 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames)
         pos += step;
     }
     pos -= frames;
-    if (n) pcm_writei(pcm, abuf, n);  /* blocks while the card's buffer is full: this paces emulation */
+    if (n) {
+        /* the card's buffer ran dry since the last write: an audible gap */
+        unsigned int avail = 0;
+        struct timespec ts;
+        /* (after an underrun the stream is stopped and has no position) */
+        static int started;
+        if (pcm_get_htimestamp(pcm, &avail, &ts) ? started : avail >= pcm_get_buffer_size(pcm)) underruns++;
+        started = 1;
+        double w0 = now();
+        pcm_writei(pcm, abuf, n);  /* blocks while the card's buffer is full: this paces emulation */
+        audio_wait_ms += (now() - w0) * 1000;
+    }
     return frames;
 }
 
@@ -626,6 +680,62 @@ static void save_sram(void)
     store(sav, p, n);
 }
 
+/* card writes during play: done on this thread, from copies, so the game never waits for the card (each would cost frames and audio).
+ * Newer data replaces what is still waiting. writer_flush() waits until everything is on the card. */
+static pthread_mutex_t wr_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wr_cond = PTHREAD_COND_INITIALIZER;
+static void *wr_sram, *wr_state;
+static size_t wr_sram_n, wr_state_n;
+static int wr_ini, wr_busy, wr_started;
+
+static void *writer(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&wr_lock);
+    for (;;) {
+        while (!wr_sram && !wr_state && !wr_ini) pthread_cond_wait(&wr_cond, &wr_lock);
+        void *s = wr_sram, *st = wr_state;
+        size_t sn = wr_sram_n, stn = wr_state_n;
+        int ini_too = wr_ini;
+        wr_sram = wr_state = NULL;
+        wr_ini = 0;
+        wr_busy = 1;
+        pthread_mutex_unlock(&wr_lock);
+        if (s) { store(sav, s, sn); free(s); }
+        if (st) { if (store(state, st, stn)) logm("autosave FAILED"); free(st); }
+        if (ini_too) write_ini_levels();
+        pthread_mutex_lock(&wr_lock);
+        wr_busy = 0;
+        pthread_cond_broadcast(&wr_cond);
+    }
+    return NULL;
+}
+
+/* hands data to the writer: sram is copied, a state buffer is taken over (freed by the writer) */
+static void write_later(const void *sram, size_t sram_n, void *state_buf, size_t state_n, int ini_too)
+{
+    void *copy = NULL;
+    if (sram && (copy = malloc(sram_n))) memcpy(copy, sram, sram_n);
+    pthread_mutex_lock(&wr_lock);
+    if (!wr_started) {
+        pthread_t t;
+        wr_started = !pthread_create(&t, NULL, writer, NULL);
+        if (wr_started) pthread_detach(t);
+    }
+    if (copy) { free(wr_sram); wr_sram = copy; wr_sram_n = sram_n; }
+    if (state_buf) { free(wr_state); wr_state = state_buf; wr_state_n = state_n; }
+    if (ini_too) wr_ini = 1;
+    pthread_cond_broadcast(&wr_cond);
+    pthread_mutex_unlock(&wr_lock);
+}
+
+static void writer_flush(void)
+{
+    pthread_mutex_lock(&wr_lock);
+    while (wr_started && (wr_sram || wr_state || wr_ini || wr_busy)) pthread_cond_wait(&wr_cond, &wr_lock);
+    pthread_mutex_unlock(&wr_lock);
+}
+
 static void load_sram(void)
 {
     size_t n = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM), got;
@@ -713,8 +823,7 @@ static void finish(int how)
     present();
     if (pcm) { pcm_close(pcm); pcm = NULL; }
     /* background writes still running would otherwise land after these, with older data */
-    while (wait(NULL) > 0 || errno == EINTR)
-        ;
+    writer_flush();
     if (have_state) logm("state -> %s: %s", state, store(state, snap, n) ? "FAILED" : "ok");
     if (sram_snap) store(sav, sram_snap, sram_n);
     write_ini_levels();
@@ -824,6 +933,7 @@ static int menu(void)
     char note[64] = "";
     char slot[600];
     snprintf(slot, sizeof slot, "%s.1", state);
+    render_frame_buf();
     menu_draw(sel, note);
     double drawn = now();
     for (;;) {
@@ -896,7 +1006,7 @@ static int menu(void)
                     }
                 }
         }
-        if (settings && fork() == 0) { write_ini_levels(); _exit(0); }
+        if (settings) write_later(NULL, 0, NULL, 0, 1);
         /* redrawn on input, and every few seconds for the battery and play time */
         if (changed || now() - drawn > 5) { menu_draw(sel, note); drawn = now(); }
     }
@@ -919,7 +1029,6 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);
     signal(SIGUSR2, on_menu_signal);
-    signal(SIGCHLD, SIG_IGN);  /* background card writes reap themselves */
     signal(SIGINT, on_signal);
     if (find_rom()) { logm("no ROM in %s", card); return 1; }
     logm("rom %s", rom);
@@ -1031,6 +1140,7 @@ int main(int argc, char **argv)
                 }
         }
         if (headless && (int)frame_no >= headless && getenv("ONECART_MENU_SHOT")) {
+            render_frame_buf();
             menu_draw(M_BRIGHTNESS, "");
             memcpy(frame_buf, menu_buf, sizeof frame_buf);
             screenshot(getenv("ONECART_MENU_SHOT"));
@@ -1076,23 +1186,39 @@ int main(int argc, char **argv)
         }
 
         double t = now();
+        /* loop time: one shown frame (several while fast-forwarding); the worst of each half minute is logged with the audio gaps */
+        static double last_t, worst_ms, stats_at;
+        if (last_t && !fast_forward && !rewinding && (t - last_t) * 1000 > worst_ms) worst_ms = (t - last_t) * 1000;
+        last_t = t;
+        if (!stats_at) stats_at = t;
+        static unsigned frames_seen;
+        frames_seen++;
+        if (t - stats_at > 30) {
+            double span = (t - stats_at) * 1000;
+            logm("stats: %u audio gaps, slowest frame %.1f ms, %.1f fps, drawing %.1f ms a frame, waiting for sound %.0f%% of the time", underruns, worst_ms,
+                 frames_seen * 1000 / span, present_ms / frames_seen, 100 * audio_wait_ms / span);
+            underruns = 0; worst_ms = 0; stats_at = t; frames_seen = 0; present_ms = 0; audio_wait_ms = 0;
+        }
         /* battery save written when the game changed it (checked every few seconds) */
         if (sram_copy && t - last_sram > 3) {
             last_sram = t;
-            if (memcmp(sram_copy, sram, sram_n)) { memcpy(sram_copy, sram, sram_n); if (fork() == 0) { save_sram(); _exit(0); } logm("battery save written"); }
+            if (memcmp(sram_copy, sram, sram_n)) { memcpy(sram_copy, sram, sram_n); write_later(sram, sram_n, NULL, 0, 0); logm("battery save written"); }
         }
         /* card writes during play happen in a forked copy, so the game never waits on the card (no audio hiccups) */
         if (cfg.autosave_minutes > 0 && t - last_autosave > cfg.autosave_minutes * 60) {
             last_autosave = t;
-            if (fork() == 0) { save_state(state); _exit(0); }
+            size_t n = retro_serialize_size();
+            void *buf = malloc(n);
+            if (buf && retro_serialize(buf, n)) write_later(NULL, 0, buf, n, 0); else free(buf);
         }
         if (levels_changed && t - levels_changed > 2) {
             levels_changed = 0;
-            if (fork() == 0) { write_ini_levels(); _exit(0); }
+            write_later(NULL, 0, NULL, 0, 1);
         }
         if (cfg.debug_seconds > 0 && t - first_frame_at > cfg.debug_seconds && shown_once) {
             char p[600];
             snprintf(p, sizeof p, "%s/onecart-screen.ppm", card);
+            render_frame_buf();
             screenshot(p);
             finish(RB_AUTOBOOT);
         }
