@@ -1,4 +1,4 @@
-/* Settings, from onecart.ini on the system card. Values out of range are brought into it when read, so a hand-edited file cannot make
+/* Settings, from onecart/settings.ini on the system card. Values out of range are brought into it when read, so a hand-edited file cannot make
  * the frontend misbehave. */
 #pragma once
 

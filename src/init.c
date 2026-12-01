@@ -2,7 +2,7 @@
  * frontend. Nothing else runs. When the frontend ends (it powers off by itself on the power button), the card is synced and the handheld
  * powers off.
  *
- * The cartridge is the first FAT partition that holds onecart.ini or a ROM in its root: on the final single-card setup that is slot 1, while
+ * The cartridge is the first FAT partition that holds a onecart/ folder or a ROM in its root: on the final single-card setup that is slot 1, while
  * developing (booted from slot 2 over FEL) it is the slot-2 card. "onecart.debug" on the kernel command line reboots instead of powering off
  * when something fails (the boot ROM then starts muOS from slot 1 again), and leaves the boot log on any card it can write.
  */
@@ -60,11 +60,13 @@ const char *boot_log(size_t *len)
     return logbuf;
 }
 
-/* this boot's messages and the kernel's, next to the game (or on any writable card when the game was not found) */
+/* this boot's messages and the kernel's, in the card's onecart/ folder (or on any writable card when the game was not found) */
 static void save_log(const char *dir)
 {
     char path[256];
-    snprintf(path, sizeof path, "%s/onecart-boot.log", dir);
+    snprintf(path, sizeof path, "%s/onecart", dir);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/onecart/boot-log.txt", dir);
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     write(fd, logbuf, loglen);
@@ -83,7 +85,7 @@ static int has_game(const char *dir, int rom_only)
     int found = 0;
     while ((e = readdir(d)) && !found) {
         const char *dot = strrchr(e->d_name, '.');
-        if (!rom_only && !strcasecmp(e->d_name, "onecart.ini")) found = 1;
+        if (!rom_only && !strcasecmp(e->d_name, "onecart")) found = 1;
         else if (dot && (!strcasecmp(dot, ".gba") || !strcasecmp(dot, ".gb") || !strcasecmp(dot, ".gbc"))) found = 1;
     }
     closedir(d);
@@ -259,7 +261,7 @@ static void list_holders(const char *dir, char *buf, size_t n)
 }
 
 /* Both cards are unmounted before power-off: a FAT volume still mounted keeps its dirty flag, and the next boot finds it "not properly
- * unmounted". If one cannot be, why is written to the card (onecart-unmount.txt) while it still can be. */
+ * unmounted". If one cannot be, why is written to the card (onecart/unmount.txt) while it still can be. */
 /* Linux sets a FAT volume's dirty flag while it is mounted and clears it at unmount, but never clears one it found already set (from a
  * power cut, or a reset during a write): every later boot then warns. Once the volume is cleanly unmounted, the flag is cleared here. */
 static void clear_fat_dirty(const char *dev)
@@ -289,7 +291,7 @@ static void unmount_cards(void)
         static char holders[4096];
         list_holders(dirs[i], holders, sizeof holders);
         say("%s: cannot unmount (%s)\n%s", dirs[i], strerror(err), holders);
-        int f = open("/card/onecart-unmount.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        int f = open("/card/onecart/unmount.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (f >= 0) { dprintf(f, "%s: cannot unmount (%s)\n%s", dirs[i], strerror(err), holders); fsync(f); close(f); }
     }
 }
@@ -420,7 +422,7 @@ static void game_helpers(pid_t cart, int trial)
     if (fork() == 0) {
         sleep(3);
         struct settings s = SETTINGS_DEFAULTS;
-        settings_read("/card/onecart.ini", &s);
+        settings_read("/card/onecart/settings.ini", &s);
         if (s.usb_shell) shell();
         say("usb_shell = 0: no maintenance shell");
         _exit(0);

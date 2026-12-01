@@ -106,7 +106,7 @@ static void *writer(void *unused)
         }
         if (ini_too && settings_write(ini, &c)) {
             ini_err = errno;
-            logm("settings -> onecart.ini: %s", strerror(ini_err));
+            logm("settings -> settings.ini: %s", strerror(ini_err));
         }
         atomic_store(&failing, s_err || st_err);
 

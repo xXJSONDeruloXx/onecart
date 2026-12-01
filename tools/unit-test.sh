@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds and runs tests/unit.c (card writes, finding the game, onecart.ini) with the address and undefined-behaviour sanitizers: directly
+# Builds and runs tests/unit.c (card writes, finding the game, settings.ini) with the address and undefined-behaviour sanitizers: directly
 # on Linux with a C compiler, otherwise in the pinned build image.
 #   tools/unit-test.sh
 set -euo pipefail

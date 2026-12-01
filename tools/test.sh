@@ -4,7 +4,8 @@
 #  - the battery save reaches the card
 #  - a corrupted or cut-off state is refused, the game starts from its battery save, and power-off writes a good state again
 #  - a state that cannot be written is reported, leaves no temporary file and does not stop the power-off
-#  - a hand-edited onecart.ini with nonsense in it is read safely, and written back with its comments and in range
+#  - a hand-edited settings.ini with nonsense in it is read safely, and written back with its comments and in range
+#  - the card's root holds only the game and its saves: settings, logs and the rest are in onecart/
 #  - no ROM: the gameless screen; a game on a second card (slot 2) runs from there, its saves beside it
 # ROM defaults to a generated test program (tools/mkrom.py); a real game works too:  ROM=/path/to/game.gba tools/test.sh
 set -euo pipefail
@@ -20,7 +21,8 @@ if [ -z "${ROM:-}" ]; then
   ROM="$work/OneCart Test.gba"
   generated=1
 fi
-cp card/onecart.ini "$card/"
+cp -r card/onecart "$card/"
+ini=$card/onecart/settings.ini
 cp "$ROM" "$card/"
 name=$(basename "$ROM")
 base=${name%.*}
@@ -40,7 +42,7 @@ run() {
   done
   [ "$(docker inspect -f '{{.State.Running}}' $name)" = false ] || { echo "(the container outlived its run: stopped)" >&2; docker kill $name >/dev/null; }
   docker rm -f $name >/dev/null 2>&1 || true
-  cat "$card/onecart.log"
+  cat "$card/onecart/log.txt"
 }
 fail() { echo "FAIL: $*"; exit 1; }
 has() { grep -q "$1" "$work/log" || fail "$2"; }
@@ -92,8 +94,8 @@ has "finished after" "the power-off did not finish after a failed write"
 no_tmp "$card"
 rm -rf "$card/$base.state"
 
-echo "== a hand-edited onecart.ini with nonsense in it"
-cat > "$card/onecart.ini" <<'EOF'
+echo "== a hand-edited settings.ini with nonsense in it"
+cat > "$ini" <<'EOF'
 # my notes
 volume = 999
 brightness = -4
@@ -104,12 +106,17 @@ ghosting=7
 autosave_minutes = 0
 EOF
 run > "$work/log"
-has "fresh start\|resumed" "the game did not start with a bad onecart.ini"
-grep -qx "volume = 20" "$card/onecart.ini" || fail "volume not brought into range: $(cat "$card/onecart.ini")"
-grep -qx "brightness = 1" "$card/onecart.ini" || fail "brightness not brought into range"
-grep -qx "ghosting = 3" "$card/onecart.ini" || fail "ghosting not brought into range"
-grep -qx "# my notes" "$card/onecart.ini" && grep -qx "this line means nothing" "$card/onecart.ini" || fail "lines of the player's own were lost"
-cp card/onecart.ini "$card/"
+has "fresh start\|resumed" "the game did not start with a bad settings.ini"
+grep -qx "volume = 20" "$ini" || fail "volume not brought into range: $(cat "$ini")"
+grep -qx "brightness = 1" "$ini" || fail "brightness not brought into range"
+grep -qx "ghosting = 3" "$ini" || fail "ghosting not brought into range"
+grep -qx "# my notes" "$ini" && grep -qx "this line means nothing" "$ini" || fail "lines of the player's own were lost"
+cp card/onecart/settings.ini "$ini"
+
+echo "== the card's root: the game and its saves only"
+stray=$(cd "$card" && ls -A | grep -v -x -e onecart -e "$name" -e "$base.sav" -e "$base.state" -e "$base.state.1" || true)
+[ -z "$stray" ] || fail "OneCart left files in the card's root: $stray"
+[ -f "$card/onecart/log.txt" ] || fail "no onecart/log.txt"
 
 echo "== no ROM: the gameless screen"
 mkdir "$work/away" && mv "$card/$name" "$work/away/"
@@ -122,5 +129,5 @@ run /slot2 > "$work/log"
 has "rom /slot2/" "the game was not taken from the second card"
 has "fresh start" "the second card's game did not start fresh"
 [ -s "$slot2/$base.state" ] || fail "no .state on the second card"
-[ ! -f "$slot2/onecart.log" ] && [ ! -f "$slot2/onecart.ini" ] || fail "settings or log written to the second card"
+[ ! -e "$slot2/onecart" ] || fail "settings or log written to the second card"
 echo "PASS"

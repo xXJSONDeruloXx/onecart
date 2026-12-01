@@ -1,5 +1,5 @@
 /* The maintenance shell: a command line on the USB serial console (tools/oc.py on the PC), so a running OneCart can be inspected, updated
- * and reset without hands or a second system. Started after the game, so it costs no boot time. "usb_shell = 0" in onecart.ini leaves it
+ * and reset without hands or a second system. Started after the game, so it costs no boot time. "usb_shell = 0" in onecart/settings.ini leaves it
  * off on normal boots.
  *
  *   r ADDR [N] | w ADDR VAL | set PATH VALUE | dmesg | log | cat PATH | ls PATH | put PATH SIZE | rm PATH | mv FROM TO | mount DEV DIR
@@ -111,7 +111,8 @@ static void cmd_put(struct shell *sh)
     fprintf(sh->out, "OK %lu bytes sum %08x\n", size, sum);
 }
 
-static void cmd_rm(struct shell *sh) { fprintf(sh->out, unlink(sh->arg) ? "ERR %s\n" : "OK\n", strerror(errno)); }
+/* rm PATH: a file, or a folder once it is empty */
+static void cmd_rm(struct shell *sh) { fprintf(sh->out, remove(sh->arg) ? "ERR %s\n" : "OK\n", strerror(errno)); sync(); }
 
 /* mv FROM TO, or mv FROM|TO for names with spaces */
 static void cmd_mv(struct shell *sh)
@@ -204,8 +205,8 @@ static void cmd_kexec(struct shell *sh)
 }
 
 /* bootloader PATH: the boot loader in PATH (a u-boot-sunxi-with-spl.bin) written to the slot-1 card at 8 KiB, where the boot ROM reads it.
- * The card's original is saved first as boot/bootloader-backup.bin; what was written is read back and compared. It must end before the first
- * partition (16 MiB on OneCart cards). */
+ * The card's original is saved first as onecart/boot/bootloader-backup.bin; what was written is read back and compared. It must end before
+ * the first partition (16 MiB on OneCart cards). */
 static void cmd_bootloader(struct shell *sh)
 {
     FILE *out = sh->out;
@@ -225,14 +226,14 @@ static void cmd_bootloader(struct shell *sh)
     d = open(dev, O_RDWR | O_SYNC);
     if (d < 0 || pread(d, old, n, 8192) != (ssize_t)n) { fprintf(out, "ERR %s: %s\n", dev, strerror(errno)); goto done; }
     /* (the first backup is kept: after several writes it is still the card's original) */
-    int b = open("/card/boot/bootloader-backup.bin", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    int b = open("/card/onecart/boot/bootloader-backup.bin", O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (b < 0 && errno != EEXIST) { fprintf(out, "ERR saving the old boot loader: %s\n", strerror(errno)); goto done; }
     if (b >= 0 && (write(b, old, n) != (ssize_t)n || fsync(b))) { fprintf(out, "ERR saving the old boot loader\n"); close(b); goto done; }
     if (b >= 0) close(b);
     if (pwrite(d, img, n, 8192) != (ssize_t)n || fsync(d)) { fprintf(out, "ERR writing %s: %s\n", dev, strerror(errno)); goto done; }
     posix_fadvise(d, 8192, n, POSIX_FADV_DONTNEED);
     if (pread(d, back, n, 8192) != (ssize_t)n || memcmp(back, img, n)) { fprintf(out, "ERR read back differs\n"); goto done; }
-    fprintf(out, "OK %zu bytes at 8 KiB of %s (old one in /card/boot/bootloader-backup.bin)\n", n, dev);
+    fprintf(out, "OK %zu bytes at 8 KiB of %s (old one in /card/onecart/boot/bootloader-backup.bin)\n", n, dev);
 done:
     if (d >= 0) close(d);
     close(f);

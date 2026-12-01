@@ -2,7 +2,7 @@
   python tools/oc.py log out/serial.log [seconds [at cmd]]   record the console until the port goes away or the time is up; optionally
                                                              send a shell command `at` seconds after the port appeared
   python tools/oc.py cmd 'r 0x030090b0 3'           run one shell command (see src/init.c) and print its answer
-  python tools/oc.py put out/kernel/Image /card/boot/Image   write a file onto the handheld (checked, atomic)
+  python tools/oc.py put out/kernel/Image /card/onecart/boot/Image  write a file onto the handheld (checked, atomic)
 """
 import sys
 import time
