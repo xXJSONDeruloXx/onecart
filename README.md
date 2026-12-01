@@ -150,12 +150,13 @@ off the card, write the image, copy them back into the root and set the model in
 ## Building
 
 Docker is the only requirement. `tools/build.sh` builds the mGBA core, the frontend and init, the kernel (Linux 7.2 with ROCKNIX's H700
-patches, the initramfs built in) and the card image. mGBA and the build image are pinned to exact versions.
+patches and panel descriptions, the initramfs built in) and the card image. Everything it fetches is pinned to an exact version or
+commit, so it builds the same on any machine.
 
 ```sh
 tools/build.sh                         # out/onecart.img, without a ROM
 SLOT1=1 tools/build.sh                 # the release cards: out/onecart.img (DDR4) and out/onecart-ddr3.img, boot loaders at 8 KiB
-tools/release.sh v0.3.0                # the release files in out/rel: images, update zips and SHA256SUMS, named to sort well on GitHub
+tools/release.sh v0.3.4                # the release files in out/rel: the images, the update zip and SHA256SUMS
 ROM=game.gba tools/build.sh            # with a ROM on it
 uboot/build.sh cart-ddr4               # the slot-1 boot loaders (TF-A + U-Boot): out/uboot/cart-ddr4.bin, and cart-ddr3
 ONLY=userspace tools/build.sh          # only the frontend and init (out/cart, out/init): a minute instead of the kernel's build
@@ -165,7 +166,14 @@ tools/test.sh                          # runs the frontend headless under qemu: 
 tools/deploy.sh                        # installs the build on a running OneCart over USB and restarts it (state saved first)
 ```
 
-CI runs the unit tests, the userspace build and the headless tests on every push and pull request.
+CI runs the unit tests, the userspace build and the headless tests on every push and pull request, and builds the whole firmware (both
+boot loaders, the kernel, both card images and the update zip), kept as a download on the run for trying a change on a handheld.
+
+Releases are built by GitHub Actions: an annotated version tag, whose message is the release notes, does it all.
+
+```sh
+git tag -a v0.3.4 -F notes.md && git push origin v0.3.4
+```
 
 ## How it works
 

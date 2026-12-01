@@ -13,7 +13,7 @@ case $variant in
   cart-ddr3) cfg=anbernic_rg35xx_h700_lpddr3_defconfig; dir=uboot/h700; cfgfile=cart.config ;;
 esac
 [ -f "uboot/$cfgfile" ] || { echo "no uboot/$cfgfile"; exit 1; }
-exec env MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 -v "$(cygpath -w "$PWD" 2>/dev/null || pwd):/w" -v onecart-uboot:/src -w /w debian:trixie bash -c "
+exec env MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 -v "$(cygpath -w "$PWD" 2>/dev/null || pwd):/w" -v onecart-uboot:/src -w /w debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c "
 set -e; export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
 apt-get install -y -qq git make gcc gcc-aarch64-linux-gnu bison flex bc python3 python3-pyelftools python3-setuptools python3-dev \
