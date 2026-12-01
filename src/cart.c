@@ -22,6 +22,7 @@
 
 #include "libretro.h"
 #include "audio.h"
+#include "buttons.h"
 #include "cart.h"
 #include "device.h"
 #include "hwwdt.h"
@@ -235,7 +236,7 @@ static void game_event(const struct input_event *ev, void *ctx)
 static void held_buttons(struct session *s)
 {
     /* (the state on the card stays until the next save) */
-    if (held[BTN_MODE] && held[BTN_NORTH]) {
+    if (held[BTN_MODE] && held[PAD_X]) {
         if (s->reset_since == 0) s->reset_since = now();
         else if (s->reset_since > 0 && now() - s->reset_since > 1.0) {
             retro_reset();

@@ -23,6 +23,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "buttons.h"
 #include "hwwdt.h"
 #include "init.h"
 
@@ -166,6 +167,43 @@ static void cmd_probe(struct shell *sh)
 }
 
 static void cmd_hold(struct shell *sh) { close(open("/hold", O_CREAT | O_WRONLY, 0644)); fprintf(sh->out, "OK holding\n"); }
+
+static const struct { const char *name; int code; } buttons[] = {
+    { "a", BTN_EAST }, { "b", BTN_SOUTH }, { "x", PAD_X }, { "y", PAD_Y }, { "l1", BTN_TL }, { "r1", BTN_TR }, { "l2", BTN_TL2 },
+    { "r2", BTN_TR2 }, { "up", BTN_DPAD_UP }, { "down", BTN_DPAD_DOWN }, { "left", BTN_DPAD_LEFT }, { "right", BTN_DPAD_RIGHT },
+    { "start", BTN_START }, { "select", BTN_SELECT }, { "menu", BTN_MODE }, { "power", KEY_POWER }, { "volup", KEY_VOLUMEUP },
+    { "voldown", KEY_VOLUMEDOWN },
+};
+
+static void send_key(int fd, int code, int value)
+{
+    struct input_event ev[2] = { { .type = EV_KEY, .code = code, .value = value }, { .type = EV_SYN, .code = SYN_REPORT } };
+    if (write(fd, ev, sizeof ev) < 0) { /* the frontend has gone: nothing to press */ }
+}
+
+/* press BUTTONS [MS]: the buttons (a, menu+x, ...) pressed together on the running game or menu, held MS milliseconds (100), let go */
+static void cmd_press(struct shell *sh)
+{
+    int codes[8], n = 0, ms = 100;
+    char list[64];
+    snprintf(list, sizeof list, "%s", sh->arg);
+    sscanf(sh->line, "%*s %*s %d", &ms);
+    for (char *t = strtok(list, "+"); t && n < 8; t = strtok(NULL, "+")) {
+        int code = -1;
+        for (unsigned i = 0; i < sizeof buttons / sizeof buttons[0]; i++)
+            if (!strcmp(t, buttons[i].name)) code = buttons[i].code;
+        if (code < 0) { fprintf(sh->out, "ERR no button %s\n", t); return; }
+        codes[n++] = code;
+    }
+    if (!n || ms < 0 || ms > 10000) { fprintf(sh->out, "ERR press BUTTONS [MS]\n"); return; }
+    int fd = open(BUTTONS_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { fprintf(sh->out, "ERR no game running (%s)\n", strerror(errno)); return; }
+    for (int i = 0; i < n; i++) send_key(fd, codes[i], 1);
+    usleep(ms * 1000);
+    for (int i = n - 1; i >= 0; i--) send_key(fd, codes[i], 0);
+    close(fd);
+    fprintf(sh->out, "OK\n");
+}
 static void cmd_release(struct shell *sh) { unlink("/hold"); fprintf(sh->out, "OK released\n"); }
 
 /* set PATH VALUE: writes VALUE into PATH as it is (sysfs knobs) */
@@ -261,8 +299,8 @@ static const struct command {
 } commands[] = {
     { "r", cmd_mem }, { "w", cmd_mem }, { "put", cmd_put }, { "rm", cmd_rm }, { "mv", cmd_mv }, { "log", cmd_log }, { "dmesg", cmd_dmesg },
     { "cat", cmd_cat }, { "ls", cmd_ls }, { "probe", cmd_probe }, { "hold", cmd_hold }, { "release", cmd_release }, { "set", cmd_set },
-    { "kexec", cmd_kexec }, { "bootloader", cmd_bootloader }, { "mount", cmd_mount }, { "menu", cmd_menu }, { "restart", cmd_restart },
-    { "reset", cmd_reset }, { "reboot", cmd_reboot }, { "poweroff", cmd_poweroff },
+    { "kexec", cmd_kexec }, { "bootloader", cmd_bootloader }, { "mount", cmd_mount }, { "menu", cmd_menu }, { "press", cmd_press },
+    { "restart", cmd_restart }, { "reset", cmd_reset }, { "reboot", cmd_reboot }, { "poweroff", cmd_poweroff },
 };
 
 static void run_command(struct shell *sh, const char *line)

@@ -1,7 +1,9 @@
 """Talks to a debug OneCart over its USB serial console (g_serial, 0525:a4a7).
   python tools/oc.py log out/serial.log [seconds [at cmd]]   record the console until the port goes away or the time is up; optionally
                                                              send a shell command `at` seconds after the port appeared
-  python tools/oc.py cmd 'r 0x030090b0 3'           run one shell command (see src/init.c) and print its answer
+  python tools/oc.py cmd 'r 0x030090b0 3'           run one shell command (see src/maintenance.c) and print its answer
+  python tools/oc.py cmd 'press menu+x 1500'        press buttons on the running game or menu (a b x y l1 r1 l2 r2 up down left
+                                                    right start select menu power volup voldown), held for the milliseconds given
   python tools/oc.py put out/kernel/Image /card/onecart/boot/Image  write a file onto the handheld (checked, atomic)
 """
 import sys
