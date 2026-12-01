@@ -1,33 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-26 -18 509 136" role="img" aria-label="OneCart">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -15 548.75 130" role="img" aria-label="OneCart">
   <title>OneCart</title>
   <style>
-    path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
-    .rim { stroke: #ffffff; }
-    .rim-band { fill: #ffffff; stroke: #ffffff; }
-    .blue { stroke: #1f00cc; }
-    .blue-band { fill: #1f00cc; }
-    .heavy { stroke: #ffffff; stroke-linejoin: miter; stroke-miterlimit: 1.6; stroke-linecap: butt; }
-    .wide { stroke: #ffffff; stroke-linejoin: miter; stroke-linecap: butt; }
+    .out { fill: #1f00cc; stroke: #1f00cc; stroke-width: 22px; stroke-linejoin: round; }
+    .band { fill: #1f00cc; stroke: #1f00cc; stroke-width: 22px; stroke-linejoin: miter; }
+    .ink { fill: #ffffff; fill-rule: evenodd; }
   </style>
-    <g transform="matrix(1,0,-0.22,1,22.0,0)">
-      <path class="rim" d="M20,18 H24 Q44,18 44,34 V66 Q44,82 24,82 H20 Q0,82 0,66 V34 Q0,18 20,18 Z" transform="translate(0,0)" stroke-width="52"/>
-      <path class="rim" d="M0,82 V18 L42,82 V18" transform="translate(78,0)" stroke-width="52"/>
-      <path class="rim" d="M38,18 H0 V82 H38 M0,50 H32" transform="translate(154,0)" stroke-width="52"/>
-    </g>
-    <path class="rim-band" d="M170,34 H439 V96 H170 Z" stroke-width="8" stroke-linejoin="round"/>
-    <g transform="matrix(1,0,-0.22,1,22.0,0)">
-      <path class="blue" d="M20,18 H24 Q44,18 44,34 V66 Q44,82 24,82 H20 Q0,82 0,66 V34 Q0,18 20,18 Z" transform="translate(0,0)" stroke-width="44"/>
-      <path class="blue" d="M0,82 V18 L42,82 V18" transform="translate(78,0)" stroke-width="44"/>
-      <path class="blue" d="M38,18 H0 V82 H38 M0,50 H32" transform="translate(154,0)" stroke-width="44"/>
-    </g>
-    <path class="blue-band" d="M170,34 H439 V96 H170 Z"/>
-    <g transform="matrix(1,0,-0.22,1,22.0,0)">
-      <path class="heavy" d="M20,18 H24 Q44,18 44,34 V66 Q44,82 24,82 H20 Q0,82 0,66 V34 Q0,18 20,18 Z" transform="translate(0,0)" stroke-width="24"/>
-      <path class="heavy" d="M0,82 V18 L42,82 V18" transform="translate(78,0)" stroke-width="24"/>
-      <path class="heavy" d="M38,18 H0 V82 H38 M0,50 H32" transform="translate(154,0)" stroke-width="24"/>
-    </g>
-      <path class="wide" d="M40,46 H10 Q2,46 2,54 V76 Q2,84 10,84 H40" transform="translate(222,0)" stroke-width="10"/>
-      <path class="wide" d="M0,84 L21,46 L42,84" transform="translate(273,0)" stroke-width="10"/>
-      <path class="wide" d="M4,84 V46 H28 Q38,46 38,55.5 Q38,65 28,65 H4 M22,65 L38,84" transform="translate(328,0)" stroke-width="10"/>
-      <path class="wide" d="M0,46 H36 M18,46 V84" transform="translate(379,0)" stroke-width="10"/>
+  <g transform="matrix(1,0,-0.25,1,25.0,0)">
+      <path class="out" transform="translate(0.0,0)" d="M30,0 H38 Q68,0 68,30 V70 Q68,100 38,100 H30 Q0,100 0,70 V30 Q0,0 30,0 Z M31,25 Q25,25 25,31 V69 Q25,75 31,75 H37 Q43,75 43,69 V31 Q43,25 37,25 Z"/>
+      <path class="out" transform="translate(75.0,0)" d="M0,0 H25 L43,50 V0 H66 V100 H42 L23,50 V100 H0 Z"/>
+      <path class="out" transform="translate(148.0,0)" d="M0,0 H58 V24 H25 V39 H52 V61 H25 V76 H58 V100 H0 Z"/>
+  </g>
+  <path class="band" d="M200.0,28 H518.75 V100 H200.0 Z"/>
+  <g transform="matrix(1,0,-0.25,1,25.0,0)">
+      <path class="ink" transform="translate(0.0,0)" d="M30,0 H38 Q68,0 68,30 V70 Q68,100 38,100 H30 Q0,100 0,70 V30 Q0,0 30,0 Z M31,25 Q25,25 25,31 V69 Q25,75 31,75 H37 Q43,75 43,69 V31 Q43,25 37,25 Z"/>
+      <path class="ink" transform="translate(75.0,0)" d="M0,0 H25 L43,50 V0 H66 V100 H42 L23,50 V100 H0 Z"/>
+      <path class="ink" transform="translate(148.0,0)" d="M0,0 H58 V24 H25 V39 H52 V61 H25 V76 H58 V100 H0 Z"/>
+  </g>
+    <path class="ink" transform="translate(230.0,38) scale(1.25)" d="M50,0 H13 Q0,0 0,13 V31 Q0,44 13,44 H50 V31 H16 Q13,31 13,28 V16 Q13,13 16,13 H50 Z"/>
+    <path class="ink" transform="translate(296.25,38) scale(1.25)" d="M0,44 L22,0 H35 L57,44 H43 L28.5,14.5 L18.5,34 H32 V44 Z"/>
+    <path class="ink" transform="translate(371.25,38) scale(1.25)" d="M0,0 H40 Q53,0 53,13 V17 Q53,27 44,29.5 L55,44 H40 L31,31 H13 V44 H0 Z M13,11 H37 Q40,11 40,14 V16 Q40,19 37,19 H13 Z"/>
+    <path class="ink" transform="translate(443.75,38) scale(1.25)" d="M0,0 H52 V13 H32.5 V44 H19.5 V13 H0 Z"/>
 </svg>
