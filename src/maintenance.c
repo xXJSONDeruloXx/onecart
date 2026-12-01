@@ -83,7 +83,7 @@ static void cmd_put(struct shell *sh)
     static char buf[1 << 16];
     size_t left = size;
     uint32_t sum = 0;
-    int bad = f < 0;
+    int bad = f < 0, err = errno;
     while (left) {
         size_t n = left < sizeof buf ? left : sizeof buf;
         if (read_exact(sh->fd, buf, n)) {
@@ -92,12 +92,14 @@ static void cmd_put(struct shell *sh)
             return;
         }
         for (size_t i = 0; i < n; i++) sum = sum * 31 + (uint8_t)buf[i];
-        if (!bad && write(f, buf, n) != (ssize_t)n) bad = 1;
+        ssize_t w = bad ? 0 : write(f, buf, n);
+        /* a write cut short by a full card sets no errno */
+        if (!bad && w != (ssize_t)n) { bad = 1; err = w < 0 ? errno : ENOSPC; }
         left -= n;
     }
     /* the file is closed whatever happened: an open, unlinked upload keeps its space on the card */
-    int failed = bad || fsync(f);
-    int err = errno;
+    int failed = bad;
+    if (!failed && fsync(f)) { failed = 1; err = errno; }
     if (f >= 0 && close(f) && !failed) { failed = 1; err = errno; }
     if (!failed && rename(tmp, sh->arg)) { failed = 1; err = errno; }
     if (failed) {
