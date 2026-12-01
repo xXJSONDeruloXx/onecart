@@ -1,7 +1,9 @@
-# OneCart
+<h1 align="center"><img src="docs/img/logo.svg" alt="OneCart" width="560"></h1>
 
-[![Latest release](https://img.shields.io/github/v/release/xXJSONDeruloXx/onecart?label=release)](https://github.com/xXJSONDeruloXx/onecart/releases/latest)
-[![CI](https://github.com/xXJSONDeruloXx/onecart/actions/workflows/ci.yml/badge.svg)](https://github.com/xXJSONDeruloXx/onecart/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/xXJSONDeruloXx/onecart/releases/latest"><img src="https://img.shields.io/github/v/release/xXJSONDeruloXx/onecart?label=release" alt="Latest release"></a>
+  <a href="https://github.com/xXJSONDeruloXx/onecart/actions/workflows/ci.yml"><img src="https://github.com/xXJSONDeruloXx/onecart/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
 **A one-game firmware for Anbernic's H700 handhelds.** The SD card in slot 1 is a cartridge: power on and you are back in the game where
 you left it, in under three seconds. Power off and it saves exactly where you were.
