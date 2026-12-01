@@ -1,0 +1,62 @@
+name: Firmware
+
+# The whole firmware: both boot loaders, the kernel, both card images and the update zip. Called by CI on every push and pull request
+# (artifact "onecart-<commit>"), and by the release with its version (artifact "release": the files for the release page).
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the release's tag; empty for a CI build
+        type: string
+        default: ''
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # the boot loaders are built from uboot/ alone
+      - id: uboot
+        uses: actions/cache@v4
+        with:
+          path: out/uboot/cart-ddr*.bin
+          key: uboot-${{ hashFiles('uboot/**') }}
+      - name: Boot loaders
+        if: steps.uboot.outputs.cache-hit != 'true'
+        run: |
+          bash uboot/build.sh cart-ddr4
+          bash uboot/build.sh cart-ddr3
+
+      # the kernel's compiler cache (kernel/build.sh): saved once per change to kernel/, and a changed source compiles anew regardless
+      - uses: actions/cache@v4
+        with:
+          path: ccache
+          key: kernel-ccache-${{ hashFiles('kernel/**') }}
+          restore-keys: kernel-ccache-
+
+      - name: Card images and the update zip
+        if: inputs.version == ''
+        run: ONECART_CCACHE=$PWD/ccache SLOT1=1 bash tools/build.sh
+      - name: Release files
+        if: inputs.version != ''
+        run: ONECART_CCACHE=$PWD/ccache bash tools/release.sh "${{ inputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.version == ''
+        with:
+          name: onecart-${{ github.sha }}
+          path: |
+            out/onecart.img
+            out/onecart-ddr3.img
+            out/onecart-update.zip
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: inputs.version != ''
+        with:
+          name: release
+          path: out/rel/
+          retention-days: 7

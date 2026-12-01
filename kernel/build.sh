@@ -18,7 +18,10 @@ K=/kbuild
 RK=$K/rocknix/projects/ROCKNIX
 # every H700 handheld's panel description, from ROCKNIX's sources at the commit above
 PANELS=/projects/ROCKNIX/packages/linux-firmware/kernel-firmware/extra-firmware/panels
-M=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
+# The compiler's results are cached by their inputs' content (ccache): a fresh tree, as CI unpacks each time, then compiles in about a
+# minute, and a changed source still compiles anew. The cache lives in the kept volume, or where tools/build.sh mounts it (CI saves it).
+export CCACHE_DIR=${CCACHE_DIR:-$K/ccache} CCACHE_MAXSIZE=2G CCACHE_COMPILERCHECK=content
+M=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache aarch64-linux-gnu-gcc")
 step() { echo "== $(date +%H:%M:%S) $*"; }
 mkdir -p $K /w/out/kernel
 
