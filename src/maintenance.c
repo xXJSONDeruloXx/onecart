@@ -95,8 +95,13 @@ static void cmd_put(struct shell *sh)
         if (!bad && write(f, buf, n) != (ssize_t)n) bad = 1;
         left -= n;
     }
-    if (bad || fsync(f) || close(f) || rename(tmp, sh->arg)) {
-        fprintf(sh->out, "ERR writing %s: %s\n", sh->arg, strerror(errno));
+    /* the file is closed whatever happened: an open, unlinked upload keeps its space on the card */
+    int failed = bad || fsync(f);
+    int err = errno;
+    if (f >= 0 && close(f) && !failed) { failed = 1; err = errno; }
+    if (!failed && rename(tmp, sh->arg)) { failed = 1; err = errno; }
+    if (failed) {
+        fprintf(sh->out, "ERR writing %s: %s\n", sh->arg, strerror(err));
         unlink(tmp);
         return;
     }
