@@ -79,7 +79,10 @@ power on again.
 
 ## The card
 
-One FAT32 partition. Its root holds only the game and its saves; everything of OneCart's own is in the `onecart/` folder:
+One FAT32 partition. Its root holds only the game and its saves; everything of OneCart's own is in the `onecart/` folder. A whole
+cartridge, as Windows shows it:
+
+<p align="center"><img src="docs/img/card.png" alt="A OneCart card in Windows Explorer: the onecart folder, Metroid Fusion.gba, Metroid Fusion.sav and Metroid Fusion.state" width="560"></p>
 
 | File | What it is |
 |---|---|
@@ -124,6 +127,8 @@ Copy the release's `onecart-<version>.update.zip` into the root of the card, as 
 it, installs it with a progress bar, deletes it and restarts into your game. The same file fits DDR4 and DDR3 cards. Only `onecart/boot/`
 and `onecart/extlinux/` change; the game, saves, settings and `model.txt` stay. A damaged download installs nothing: the handheld says so
 and renames it to `.failed`.
+
+<p align="center"><img src="docs/img/card-update.png" alt="The same card with onecart-v0.3.2.update.zip copied into its root, next to the game and its saves" width="560"></p>
 
 <p align="center"><img src="docs/img/update.png" alt="The update screen: UPDATING ONECART V0.3.2, DO NOT POWER OFF, and a progress bar" width="420"></p>
 
