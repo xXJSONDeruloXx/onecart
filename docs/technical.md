@@ -20,7 +20,9 @@ tools/deploy.sh                        # installs the build on a running OneCart
 ```
 
 CI runs the unit tests, the userspace build and the headless tests on every push and pull request, and builds the whole firmware (both
-boot loaders, the kernel, both card images and the update zip), kept as a download on the run for trying a change on a handheld.
+boot loaders, the kernel, both card images and the update zip), kept as a download on the run for trying a change on a handheld. What
+rarely changes is cached between runs: the boot loaders by a hash of `uboot/`, and the kernel's compiles through ccache (a change outside
+`kernel/` only relinks it), so a run takes a few minutes. Both workflows share `userspace.yml` and `firmware.yml`.
 
 Releases are built by GitHub Actions: an annotated version tag, whose message is the release notes, does it all.
 
