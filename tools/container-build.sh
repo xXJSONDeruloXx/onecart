@@ -60,20 +60,20 @@ APPEND="console=tty3 quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0 
 # a debug build shows the kernel on the panel and on the USB serial console, and reboots (to muOS) on failure
 [ -n "${DEBUG_SECONDS:-}" ] && APPEND="console=tty0 console=ttyGS0,115200 loglevel=7 consoleblank=0 panic=5 onecart.debug clk_ignore_unused regulator_ignore_unused pd_ignore_unused drm_kms_helper.drm_fbdev_overalloc=300"
 
-# extlinux/<model>.conf for each handheld: the cartridge boot loader picks one by model.txt. extlinux.conf is the RG28XX's, for boot loaders
-# from before model.txt and for a model with no entry.
+# onecart/extlinux/<model>.conf for each handheld: the cartridge boot loader picks one by onecart/model.txt. extlinux.conf is the RG28XX's,
+# for a model with no entry.
 # The LZ4 kernel is half the bytes to read from the card and U-Boot decompresses it in a few tens of milliseconds; if it cannot, the plain one.
 boot_entries() {   # <dir> <model>
   cat > "$1" <<EOF
 TIMEOUT 0
 DEFAULT fast
 LABEL fast
-  LINUX /boot/Image.lz4
-  FDT /boot/dtb/$2.dtb
+  LINUX /onecart/boot/Image.lz4
+  FDT /onecart/boot/dtb/$2.dtb
   APPEND $APPEND onecart.boot=lz4
 LABEL onecart
-  LINUX /boot/Image
-  FDT /boot/dtb/$2.dtb
+  LINUX /onecart/boot/Image
+  FDT /onecart/boot/dtb/$2.dtb
   APPEND $APPEND onecart.boot=plain
 EOF
 }
@@ -81,13 +81,15 @@ EOF
 # card_image <out.img> <dtb dir> <boot loader or "">
 card_image() {
   local IMG=$1 DTB=$2 UBOOT=$3
-  rm -rf /build/img && mkdir -p /build/img/boot/dtb /build/img/extlinux
-  cp /w/out/kernel/Image /w/out/kernel/Image.lz4 /build/img/boot/
-  cp $DTB/*.dtb /build/img/boot/dtb/
-  for d in $DTB/*.dtb; do boot_entries /build/img/extlinux/$(basename $d .dtb).conf $(basename $d .dtb); done
-  boot_entries /build/img/extlinux/extlinux.conf rg28xx
-  cp /w/card/* /build/img/ 2>/dev/null || true
-  [ -n "${DEBUG_SECONDS:-}" ] && sed -i "s/^debug_seconds = .*/debug_seconds = $DEBUG_SECONDS/" /build/img/onecart.ini
+  # the card's root holds only the game and its saves; everything of OneCart's own is in onecart/
+  local OC=/build/img/onecart
+  rm -rf /build/img && mkdir -p $OC/boot/dtb $OC/extlinux
+  cp /w/out/kernel/Image /w/out/kernel/Image.lz4 $OC/boot/
+  cp $DTB/*.dtb $OC/boot/dtb/
+  for d in $DTB/*.dtb; do boot_entries $OC/extlinux/$(basename $d .dtb).conf $(basename $d .dtb); done
+  boot_entries $OC/extlinux/extlinux.conf rg28xx
+  cp -r /w/card/. /build/img/
+  [ -n "${DEBUG_SECONDS:-}" ] && sed -i "s/^debug_seconds = .*/debug_seconds = $DEBUG_SECONDS/" $OC/settings.ini
   [ -f /w/out/rom.gba ] && cp /w/out/rom.gba "/build/img/${ROM_NAME:-game.gba}"
   # one FAT32 partition from 16 MiB (U-Boot lives in the gap before it on a slot-1 card)
   local PART_MB=$(( $(du -sm /build/img | cut -f1) + 64 ))
@@ -103,7 +105,8 @@ card_image() {
   # the cartridge boot loader at 8 KiB, where the boot ROM looks for it. Left out of development images, which go on the slot-2 card: the
   # boot ROM can boot from that slot too when slot 1 fails, and must then find nothing there
   [ -n "$UBOOT" ] && dd if=$UBOOT of=$IMG bs=1024 seek=8 conv=notrunc status=none
-  # the update for a card already in use: boot/ and extlinux/ only, extracted over the CART drive (saves, settings and model.txt stay)
+  # the update for a card already in use: onecart/boot/ and onecart/extlinux/ only, extracted over the CART drive (saves, settings and
+  # model.txt stay)
   python3 /w/tools/mkupdate.py /build/img ${IMG%.img}-update.zip
   rm -rf /build/img /build/part.img
   echo "$IMG:"; mdir -i $IMG@@16M ::/ | tail -n +4

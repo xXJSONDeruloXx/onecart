@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/reboot.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "libretro.h"
@@ -350,7 +351,7 @@ static void game_loop(struct session *s)
         background_saves(s, t);
         if (cfg.debug_seconds > 0 && shown_once && t - first_frame_at > cfg.debug_seconds) {
             char p[600];
-            snprintf(p, sizeof p, "%s/onecart-screen.ppm", card);
+            snprintf(p, sizeof p, "%s/screen.ppm", sysdir);
             render_frame_buf();
             screenshot(p);
             finish(RB_AUTOBOOT);
@@ -366,10 +367,12 @@ int main(int argc, char **argv)
     started_at = t0;
     snprintf(card, sizeof card, "%s", argc > 1 ? argv[1] : "/card");
     snprintf(gamedir, sizeof gamedir, "%s", argc > 2 ? argv[2] : card);
-    snprintf(ini, sizeof ini, "%s/onecart.ini", card);
-    snprintf(sysdir, sizeof sysdir, "%s", card);
-    char logpath[512];
-    snprintf(logpath, sizeof logpath, "%s/onecart.log", card);
+    /* everything of OneCart's own sits in onecart/ on the system card; only the game and its saves are in the root */
+    snprintf(sysdir, sizeof sysdir, "%s/onecart", card);
+    mkdir(sysdir, 0755);
+    snprintf(ini, sizeof ini, "%s/settings.ini", sysdir);
+    char logpath[600];
+    snprintf(logpath, sizeof logpath, "%s/log.txt", sysdir);
     log_open(logpath);
     logm("onecart start (kernel up for %.3f s)", t0);
     hwwdt_open();

@@ -2,7 +2,7 @@
 # Development loop on the RG28XX without touching it: muOS stays on the slot-1 card, OneCart goes on the slot-2 card.
 #   tools/dev.sh flash        write out/onecart.img to the slot-2 card (from muOS, over adb)
 #   tools/dev.sh boot         muOS -> FEL -> U-Boot from this PC -> OneCart on the slot-2 card; waits for muOS to come back
-#   tools/dev.sh fetch        copy onecart.log and onecart-screen.ppm from the slot-2 card into out/
+#   tools/dev.sh fetch        copy the logs and screen.ppm from the slot-2 card's onecart/ into out/
 #   tools/dev.sh sh 'cmd'     run a command in muOS
 # A debug image (DEBUG_SECONDS=n tools/build.sh) reboots by itself after n seconds of play; the boot ROM then starts muOS again.
 set -uo pipefail
@@ -27,15 +27,15 @@ case "${1:-}" in
   flash)
     wait_muos || { echo "muOS not on adb"; exit 1; }
     [ "$(m "cat /sys/block/mmcblk1/size" | tr -d '\r')" -lt 20000000 ] || { echo "$CARD is not the small slot-2 card; refusing"; exit 1; }
-    # what the player made (battery save, states, volume and brightness in onecart.ini) survives a reflash, as it would an update.
+    # what the player made (battery save, states, volume and brightness in onecart/settings.ini) survives a reflash, as it would an update.
     step "keeping the card's save, states and settings"
-    m "$UNMOUNT_ALL; mkdir -p /tmp/oc /mnt/mmc/oc-keep && rm -f /mnt/mmc/oc-keep/*; mount -t vfat ${CARD}p1 /tmp/oc && cp /tmp/oc/*.sav /tmp/oc/*.state* /tmp/oc/onecart.ini /mnt/mmc/oc-keep/ 2>/dev/null; $UNMOUNT_ALL; ls /mnt/mmc/oc-keep" | tr -d '\r'
+    m "$UNMOUNT_ALL; mkdir -p /tmp/oc /mnt/mmc/oc-keep && rm -f /mnt/mmc/oc-keep/*; mount -t vfat ${CARD}p1 /tmp/oc && cp /tmp/oc/*.sav /tmp/oc/*.state* /tmp/oc/onecart/settings.ini /mnt/mmc/oc-keep/ 2>/dev/null; $UNMOUNT_ALL; ls /mnt/mmc/oc-keep" | tr -d '\r'
     step "pushing image"
     adb -s "$MUOS" push out/onecart.img /mnt/mmc/onecart.img >/dev/null
     step "writing it to $CARD"
     m "$UNMOUNT_ALL; dd if=/mnt/mmc/onecart.img of=$CARD bs=4M conv=fsync 2>&1 | tail -1; sync; rm /mnt/mmc/onecart.img; blockdev --rereadpt $CARD 2>/dev/null; true"
     step "restoring them"
-    m "sleep 1; $UNMOUNT_ALL; mount -t vfat ${CARD}p1 /tmp/oc && cp /mnt/mmc/oc-keep/* /tmp/oc/ && echo restored: && ls /tmp/oc | grep -E 'sav|state|ini'; $UNMOUNT_ALL" | tr -d '\r'
+    m "sleep 1; $UNMOUNT_ALL; mount -t vfat ${CARD}p1 /tmp/oc && cp /mnt/mmc/oc-keep/*.sav /mnt/mmc/oc-keep/*.state* /tmp/oc/ 2>/dev/null; cp /mnt/mmc/oc-keep/settings.ini /tmp/oc/onecart/ 2>/dev/null; echo restored: && ls /tmp/oc /tmp/oc/onecart | grep -E 'sav|state|ini'; $UNMOUNT_ALL" | tr -d '\r'
     ;;
   boot)
     if ! "$FEL" ver 2>/dev/null | grep -q AWUSBFEX; then
@@ -72,7 +72,7 @@ case "${1:-}" in
   fetch)
     wait_muos || exit 1
     m "mkdir -p /tmp/oc && (mountpoint -q /tmp/oc || mount -t vfat ${CARD}p1 /tmp/oc) && ls -la /tmp/oc" | tr -d '\r'
-    for f in onecart.log onecart-boot.log onecart-screen.ppm; do adb -s "$MUOS" pull "/tmp/oc/$f" "out/$f" >/dev/null 2>&1 && echo "got out/$f"; done
+    for f in log.txt boot-log.txt screen.ppm; do adb -s "$MUOS" pull "/tmp/oc/onecart/$f" "out/$f" >/dev/null 2>&1 && echo "got out/$f"; done
     m "umount /tmp/oc" ;;
   sh) m "$2" ;;
   *) sed -n 2,8p "$0" ;;

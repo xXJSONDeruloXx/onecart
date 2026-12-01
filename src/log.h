@@ -1,4 +1,4 @@
-/* The frontend's log (onecart.log on the system card), shared by the game loop, the flipper and the card writer threads. */
+/* The frontend's log (onecart/log.txt on the system card), shared by the game loop, the flipper and the card writer threads. */
 #pragma once
 #include <stdarg.h>
 

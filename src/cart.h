@@ -8,7 +8,7 @@ extern struct settings cfg;
 extern volatile int core_options_changed;   /* colours or ghosting changed in the menu: the core reads its options again */
 
 extern char card[256], gamedir[256];        /* the system card (settings, log) and the folder holding the game */
-extern char ini[512];                       /* onecart.ini on the system card */
+extern char ini[512];                       /* onecart/settings.ini on the system card */
 extern char rom[512], sav[512], state[512];
 
 /* SIGTERM: save and power off; SIGUSR1: save and start again (the maintenance shell's restart, after an update) */

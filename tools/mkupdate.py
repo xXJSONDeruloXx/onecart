@@ -1,9 +1,9 @@
-# Builds an update zip for a OneCart card: the boot/ and extlinux/ folders of a card image, to extract onto the CART drive.
+# Builds an update zip for a OneCart card: the onecart/boot/ and onecart/extlinux/ folders of a card image, to extract onto the CART drive.
 #   python3 tools/mkupdate.py <card folder> <out.zip>
 import os, sys, zipfile
 src, out = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-    for top in ("boot", "extlinux"):
+    for top in ("onecart/boot", "onecart/extlinux"):
         for root, dirs, files in os.walk(os.path.join(src, top)):
             dirs.sort()
             for f in sorted(files):

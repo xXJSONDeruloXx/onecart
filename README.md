@@ -24,7 +24,7 @@ you left it, in under three seconds. Power off and it saves exactly where you we
 
 1. Download `onecart-<version>.img.xz` from the [latest release](https://github.com/xXJSONDeruloXx/onecart/releases/latest) and write it to
    a microSD card with balenaEtcher or Raspberry Pi Imager.
-2. Unplug the card and plug it back in. On the `CART` drive, set your handheld in `model.txt` ([the names](#supported-handhelds)).
+2. Unplug the card and plug it back in. On the `CART` drive, set your handheld in `onecart/model.txt` ([the names](#supported-handhelds)).
 3. Copy your own `.gba`, `.gb` or `.gbc` file into the root of the card. To keep your progress from another emulator, copy its `.sav` too,
    named like the ROM.
 4. Put the card in slot 1 and power on.
@@ -41,7 +41,7 @@ A tap on **Menu** pauses the game under the menu shown above:
   and power off.
 - **Navigation:** D-pad up and down picks a row, left and right change a value, A chooses, B or Menu goes back.
 
-Changes are kept in `onecart.ini`. Held with another button, Menu is a modifier instead:
+Changes are kept in `onecart/settings.ini`. Held with another button, Menu is a modifier instead:
 
 | Buttons | Action |
 |---|---|
@@ -79,7 +79,7 @@ power on again.
 
 ## The card
 
-One FAT32 partition. Everything that matters sits in its root:
+One FAT32 partition. Its root holds only the game and its saves; everything of OneCart's own is in the `onecart/` folder:
 
 | File | What it is |
 |---|---|
@@ -87,11 +87,12 @@ One FAT32 partition. Everything that matters sits in its root:
 | `<game>.sav` | its battery save, compatible with other emulators |
 | `<game>.state` | the resume state (mGBA format) |
 | `<game>.state.1` | the manual save slot (Menu+Select / Menu+Start) |
-| `onecart.ini` | settings: the picture, fast-forward speed, rewind length, autosave interval, volume, brightness, the USB shell |
-| `model.txt` | which handheld the card boots on |
-| `boot/`, `extlinux/` | the firmware |
+| `onecart/settings.ini` | settings: the picture, fast-forward speed, rewind length, autosave interval, volume, brightness, the USB shell |
+| `onecart/model.txt` | which handheld the card boots on |
+| `onecart/log.txt`, `onecart/boot-log.txt` | what the last session and boot did, to send along with a problem report |
+| `onecart/boot/`, `onecart/extlinux/` | the firmware |
 
-`onecart.ini` can be edited by hand: a value out of range is brought back into range, and your own comments and lines are kept.
+`settings.ini` can be edited by hand: a value out of range is brought back into range, and your own comments and lines are kept.
 
 ### A second cartridge in slot 2
 
@@ -112,7 +113,7 @@ its card-detect switch is read directly.
 | RG SP | `rg-sp` |
 
 Some of these came with a second kind of screen that nothing outside tells apart (the `-rev6-panel` and `-v2-panel` names in
-`model.txt`). If the screen stays black or shows garbage, hold power for 10 seconds and try the other name.
+`onecart/model.txt`). If the screen stays black or shows garbage, hold power for 10 seconds and try the other name.
 
 Tested on the RG28XX, RG40XX-H and RG35XX SP. The other models use the same kernel and drivers with their own device trees (from ROCKNIX),
 and reports are welcome.
@@ -120,8 +121,11 @@ and reports are welcome.
 ## Updating
 
 Download the release's `onecart-<version>.update.zip` (`_ddr3.update.zip` for a DDR3 card) and extract it onto the `CART` drive, replacing
-the files. Only `boot/` and `extlinux/` change; the game, saves, settings and `model.txt` stay. Cards from before v0.2.0 need the new image
-written instead (the boot loader changed); copy the saves back afterwards.
+the files. Only `onecart/boot/` and `onecart/extlinux/` change; the game, saves, settings and `model.txt` stay.
+
+Cards from before v0.3.0 need the new image written instead: the boot loader and the card's layout changed. Copy the game and its saves
+off the card, write the image, copy them back into the root and set the model in `onecart/model.txt`. To keep your settings, copy the old
+`onecart.ini` to `onecart/settings.ini`.
 
 ## Building
 
@@ -131,13 +135,13 @@ patches, the initramfs built in) and the card image. mGBA and the build image ar
 ```sh
 tools/build.sh                         # out/onecart.img, without a ROM
 SLOT1=1 tools/build.sh                 # the release cards: out/onecart.img (DDR4) and out/onecart-ddr3.img, boot loaders at 8 KiB
-tools/release.sh v0.2.5                # the release files in out/rel: images, update zips and SHA256SUMS, named to sort well on GitHub
+tools/release.sh v0.3.0                # the release files in out/rel: images, update zips and SHA256SUMS, named to sort well on GitHub
 ROM=game.gba tools/build.sh            # with a ROM on it
 uboot/build.sh cart-ddr4               # the slot-1 boot loaders (TF-A + U-Boot): out/uboot/cart-ddr4.bin, and cart-ddr3
 ONLY=userspace tools/build.sh          # only the frontend and init (out/cart, out/init): a minute instead of the kernel's build
-tools/unit-test.sh                     # unit tests for card writes, finding the game and onecart.ini (sanitizers on)
+tools/unit-test.sh                     # unit tests for card writes, finding the game and settings.ini (sanitizers on)
 tools/test.sh                          # runs the frontend headless under qemu: power cycles, corrupted and unwritable saves, a bad
-                                       # onecart.ini, no game, slot 2 (a generated test program; ROM=game.gba for a real game)
+                                       # settings.ini, the card's layout, no game, slot 2 (a generated test program; ROM=game.gba for a real game)
 tools/deploy.sh                        # installs the build on a running OneCart over USB and restarts it (state saved first)
 ```
 
@@ -147,28 +151,28 @@ CI runs the unit tests, the userspace build and the headless tests on every push
 
 ```mermaid
 flowchart LR
-    A[U-Boot] -->|model.txt| B[Linux]
+    A[U-Boot] -->|onecart/model.txt| B[Linux]
     B --> C["init (PID 1)"]
     C -->|mounts the card| D["cart: the frontend + mGBA"]
     D -->|fbdev| E[screen]
     D -->|ALSA| F[speaker]
     G[buttons, lid] -->|evdev| D
-    D -->|".sav, .state, onecart.ini"| H[(SD card)]
+    D -->|".sav, .state, onecart/"| H[(SD card)]
     C -.->|USB| I[maintenance shell]
 ```
 
 - `uboot/`: TF-A and U-Boot with ROCKNIX's H700 memory set-ups (`uboot/h700`). They start the SoC watchdog, read the model from
-  `model.txt` and boot its entry, `extlinux/<model>.conf`, at once.
+  `onecart/model.txt` and boot its entry, `onecart/extlinux/<model>.conf`, at once.
 - `kernel/`: a trimmed kernel without network, GPU, USB host, modules or a text console, with the initramfs built in.
 - `src/init.c`: PID 1. It finds the card, runs the frontend, and powers off or resets once the card is unmounted.
 - `src/maintenance.c`: over USB, the handheld offers a serial console (g_serial) with a small command shell (`tools/oc.py`). With it, a
-  running cartridge can be inspected and its files replaced without opening the card slot. `usb_shell = 0` in `onecart.ini` turns it off.
+  running cartridge can be inspected and its files replaced without opening the card slot. `usb_shell = 0` in `onecart/settings.ini` turns it off.
 - The frontend, built on the libretro mGBA core, drives the framebuffer, ALSA and evdev directly:
   - `src/cart.c`: the session: start, the game loop (input, frames, pacing, background saves) and the save at power-off.
   - `src/video.c`: the framebuffer, triple-buffered with a flipper thread, scaling, filters, overlays and the power-off effect.
   - `src/audio.c`: the sound card, resampled to the panel's pace. `src/input.c`: buttons, hold-to-repeat and the game's joypad.
   - `src/menu.c`: the menu and the gameless screen. `src/saves.c`: states, the battery save, the background writer and rewind.
-  - `src/settings.c`, `src/storage.c`: `onecart.ini` and crash-safe card writes (temporary file, flush, rename), unit-tested in `tests/`.
+  - `src/settings.c`, `src/storage.c`: `settings.ini` and crash-safe card writes (temporary file, flush, rename), unit-tested in `tests/`.
 - `src/hwwdt.c`: the watchdog. Only OneCart feeds it, so any hang restarts the handheld.
 
 ## Developing without touching the handheld

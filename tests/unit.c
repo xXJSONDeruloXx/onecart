@@ -1,4 +1,4 @@
-/* Unit tests for the parts of the frontend that do not need the handheld: crash-safe card writes, finding the game, and onecart.ini.
+/* Unit tests for the parts of the frontend that do not need the handheld: crash-safe card writes, finding the game, and settings.ini.
  * tools/unit-test.sh builds and runs them on the build machine. */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -193,7 +193,7 @@ static void test_settings_write(void)
     CHECK(r.volume == 4);
 
     /* a folder that cannot be written: an error, not a crash */
-    CHECK(settings_write(at("missing/onecart.ini"), &s) == -1);
+    CHECK(settings_write(at("missing/settings.ini"), &s) == -1);
 }
 
 int main(void)

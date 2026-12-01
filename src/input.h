@@ -19,7 +19,7 @@ void input_drain(void (*on_event)(const struct input_event *ev, void *ctx), void
 void rep_press(int code);
 int rep_due(int code);
 
-/* volume (brightness 0) or brightness (1) one step up or down, shown on the level bar; written to onecart.ini once the buttons settle */
+/* volume (brightness 0) or brightness (1) one step up or down, shown on the level bar; written to settings.ini once the buttons settle */
 void level_step(int brightness, int d);
 /* when a level last changed, 0 once written */
 extern double levels_changed;

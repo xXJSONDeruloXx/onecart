@@ -131,7 +131,7 @@ struct menu_session {
     int confirm_reset;
     char note[64];
     char slot[600];
-    int settings;   /* a setting changed: written to onecart.ini */
+    int settings;   /* a setting changed: written to settings.ini */
 };
 
 /* A on a row */
@@ -236,7 +236,7 @@ void gameless_screen(void)
 {
     char model[64] = "";
     char p[300], line[128];
-    snprintf(p, sizeof p, "%s/model.txt", card);
+    snprintf(p, sizeof p, "%s/onecart/model.txt", card);
     FILE *f = fopen(p, "r");
     while (f && fgets(line, sizeof line, f))
         if (sscanf(line, " model = %63[A-Za-z0-9_-]", model) == 1 || sscanf(line, "model=%63[A-Za-z0-9_-]", model) == 1) break;
