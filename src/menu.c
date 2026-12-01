@@ -56,6 +56,15 @@ static void menu_row(int i, char *row, size_t n)
     }
 }
 
+#define LOGO_BLUE 0x1f00cc
+
+/* a filled rectangle in the logo's blue, cut to the screen */
+static void band(uint32_t *buf, int x, int y, int w, int h)
+{
+    for (int yy = y < 0 ? 0 : y; yy < y + h && yy < lh; yy++)
+        for (int xx = x < 0 ? 0 : x; xx < x + w && xx < lw; xx++) buf[yy * lw + xx] = LOGO_BLUE;
+}
+
 static void menu_draw(int sel, const char *note)
 {
     for (int i = 0; i < lw * lh; i++) menu_buf[i] = (frame_buf[i] >> 2) & 0x3f3f3f;
@@ -74,8 +83,11 @@ static void menu_draw(int sel, const char *note)
     for (int i = 0; i < M_COUNT; i++) {
         char row[64];
         menu_row(i, row, sizeof row);
-        if (i == sel) draw_text(menu_buf, lw, lh, x0 - 4, y, 3, 0xffd040, ">");
-        draw_text(menu_buf, lw, lh, x0 + 20, y, 3, i == sel ? 0xffd040 : 0xe0e0e8, row);
+        if (i == sel) {
+            band(menu_buf, x0 - 12, y - 3, lw - 2 * (x0 - 12), 7 * 3 + 6);
+            draw_text(menu_buf, lw, lh, x0 - 4, y, 3, 0xffffff, ">");
+        }
+        draw_text(menu_buf, lw, lh, x0 + 20, y, 3, i == sel ? 0xffffff : 0xe0e0e8, row);
         y += 27;
     }
     y += 4;
@@ -233,7 +245,9 @@ void gameless_screen(void)
     int k = (lw - 40) / (16 * 6);
     if (k > 6) k = 6;
     int y = lh / 2 - 7 * k - 20;
-    centered(y, k, 0xffd040, "UTTERLY GAMELESS");
+    int tw = 16 * 6 * k - k;
+    band(frame_buf, (lw - tw) / 2 - 3 * k, y - 2 * k, tw + 6 * k, 7 * k + 4 * k);
+    centered(y, k, 0xffffff, "UTTERLY GAMELESS");
     y += 7 * k + 30;
     centered(y, 2, 0xe0e0e8, "Copy a .gba, .gb or .gbc file to the CART drive");
     centered(y + 24, 2, 0xe0e0e8, "and power on again.");
