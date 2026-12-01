@@ -2,7 +2,8 @@
 # Builds the release files into out/rel: the card images (DDR4 and DDR3, whose boot loaders differ) and the one update zip for both,
 # named so GitHub (which lists release files alphabetically) shows them in the order people need them, then SHA256SUMS:
 #   onecart-<v>.img.xz  onecart-<v>.update.zip  onecart-<v>_ddr3.img.xz  SHA256SUMS
-#   tools/release.sh v0.2.4        (then: gh release create v0.2.4 out/rel/*.xz out/rel/*.zip out/rel/SHA256SUMS ...)
+#   tools/release.sh v0.3.4
+# Releases are made by GitHub Actions (.github/workflows/release.yml) when a version tag is pushed; this is the step it runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 V=${1:?version, e.g. v0.2.4}

@@ -1,0 +1,47 @@
+name: Release
+
+# A release is a pushed version tag; its message is the release notes:
+#   git tag -a v0.3.4 -F notes.md && git push origin v0.3.4
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # (checkout fetches the tag without its message)
+      - name: Release notes from the tag
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          [ -s notes.md ] || { echo "$GITHUB_REF_NAME has no message: tag with git tag -a"; exit 1; }
+          cat notes.md
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Unit tests
+        run: bash tools/unit-test.sh
+      - name: Headless tests under qemu
+        run: |
+          ONLY=userspace bash tools/build.sh
+          bash tools/test.sh
+      - name: Boot loaders
+        run: |
+          bash uboot/build.sh cart-ddr4
+          bash uboot/build.sh cart-ddr3
+      - name: Release files
+        run: bash tools/release.sh "$GITHUB_REF_NAME"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/rel/*.xz out/rel/*.zip out/rel/SHA256SUMS \
+            --verify-tag --title "OneCart $GITHUB_REF_NAME" --notes-file notes.md

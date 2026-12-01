@@ -1,7 +1,53 @@
-# Which handheld this card boots on. Set the line below to your model, exactly as one of the names here, and save:
-#   rg28xx  rg34xx  rg34xx-sp  rg34xx-sp-v2-panel  rg35xx-2024  rg35xx-2024-rev6-panel  rg35xx-h  rg35xx-h-rev6-panel  rg35xx-plus
-#   rg35xx-plus-rev6-panel  rg35xx-pro  rg35xx-sp  rg35xx-sp-v2-panel  rg40xx-h  rg40xx-h-v2-panel  rg40xx-v  rg40xx-v-v2-panel  rgcubexx
-#   rg-sp
-# Some models came with two different screens and nothing outside tells them apart: if the screen stays black or shows garbage, hold the
-# power button for 10 seconds, put the card in a computer and try the -rev6-panel or -v2-panel name instead.
-model=rg28xx
+# Which handheld this card is for
+#
+# Find your handheld below and delete the # in front of its model= line (the space after it can stay).
+# Leave every other line as it is, then save the file.
+# If no line is chosen, the card starts as an RG28XX.
+#
+# Some handhelds came with two kinds of screen that look the same from outside. If the screen stays
+# black or shows garbage, hold the power button for 10 seconds, put the card in a computer, put the
+# # back in front of your line and delete the one in front of the -rev6-panel or -v2-panel line below it.
+
+
+# RG28XX
+# model=rg28xx
+
+# RG34XX
+# model=rg34xx
+
+# RG34XX SP
+# model=rg34xx-sp
+# model=rg34xx-sp-v2-panel
+
+# RG35XX 2024
+# model=rg35xx-2024
+# model=rg35xx-2024-rev6-panel
+
+# RG35XX H
+# model=rg35xx-h
+# model=rg35xx-h-rev6-panel
+
+# RG35XX Plus
+# model=rg35xx-plus
+# model=rg35xx-plus-rev6-panel
+
+# RG35XX Pro
+# model=rg35xx-pro
+
+# RG35XX SP
+# model=rg35xx-sp
+# model=rg35xx-sp-v2-panel
+
+# RG40XX H
+# model=rg40xx-h
+# model=rg40xx-h-v2-panel
+
+# RG40XX V
+# model=rg40xx-v
+# model=rg40xx-v-v2-panel
+
+# RG CubeXX
+# model=rgcubexx
+
+# RG SP
+# model=rg-sp

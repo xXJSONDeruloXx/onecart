@@ -14,9 +14,10 @@ KSHA256=f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3
 ROCKNIX_COMMIT=cefc14339a4ae18c02bb69888f27835e50664b60
 JOYPAD_COMMIT=005033d1ddd8746c771f2c81f1174f2d892541c9
 JOYPAD_SHA256=7a9a90d9d25d48384771bf8fe7cfb53bba708b64aa4e56d44e71205a8bcc699a
-FW=/rocknix/overlay/usr/lib/kernel-overlays/base/lib/firmware
 K=/kbuild
 RK=$K/rocknix/projects/ROCKNIX
+# every H700 handheld's panel description, from ROCKNIX's sources at the commit above
+PANELS=/projects/ROCKNIX/packages/linux-firmware/kernel-firmware/extra-firmware/panels
 M=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
 step() { echo "== $(date +%H:%M:%S) $*"; }
 mkdir -p $K /w/out/kernel
@@ -29,7 +30,8 @@ if [ ! -f $K/linux/.onecart-configured ]; then
 
   step "ROCKNIX patches"
   [ -d $K/rocknix/.git ] || git clone -q --filter=blob:none --no-checkout https://github.com/ROCKNIX/distribution $K/rocknix
-  git -C $K/rocknix sparse-checkout set --no-cone /projects/ROCKNIX/packages/linux/patches /projects/ROCKNIX/devices/H700/patches/linux /projects/ROCKNIX/devices/H700/linux
+  git -C $K/rocknix sparse-checkout set --no-cone /projects/ROCKNIX/packages/linux/patches /projects/ROCKNIX/devices/H700/patches/linux \
+    /projects/ROCKNIX/devices/H700/linux $PANELS
   git -C $K/rocknix checkout -q $ROCKNIX_COMMIT
   for dir in $RK/packages/linux/patches/mainline $RK/packages/linux/patches/default $RK/packages/linux/patches/$KVER $RK/devices/H700/patches/linux; do
     [ -d "$dir" ] || continue
@@ -61,14 +63,15 @@ for p in /w/kernel/fbdev-absolute-pan.patch; do
 done
 
 # bump when the options below change
-CONFIG_REV=8
+CONFIG_REV=9
 if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
   step "configuration"
   cd $K/linux
   cp $RK/devices/H700/linux/linux.aarch64.conf .config
   scripts/config --set-str CONFIG_INITRAMFS_SOURCE /w/out/initramfs.cpio
   # every H700 handheld's panel: the device tree picks one by name
-  rm -rf external-firmware && mkdir -p external-firmware/panels && cp -L $FW/panels/*.panel external-firmware/panels/
+  git -C $K/rocknix sparse-checkout add $PANELS
+  rm -rf external-firmware && mkdir -p external-firmware/panels && cp -L $K/rocknix$PANELS/*.panel external-firmware/panels/
   scripts/config --set-str CONFIG_EXTRA_FIRMWARE "$(cd external-firmware && ls panels/*.panel | xargs)"
   scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR external-firmware
   scripts/config --set-str CONFIG_DEFAULT_HOSTNAME onecart
