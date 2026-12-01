@@ -1,4 +1,4 @@
-/* Unit tests for the parts of the frontend that do not need the handheld: crash-safe card writes, finding the game, and settings.ini.
+/* Unit tests for the parts of the frontend that do not need the handheld: crash-safe card writes, finding the game, settings.ini and play time.
  * tools/unit-test.sh builds and runs them on the build machine. */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../src/playtime.h"
 #include "../src/settings.h"
 #include "../src/storage.h"
 
@@ -196,6 +197,37 @@ static void test_settings_write(void)
     CHECK(settings_write(at("missing/settings.ini"), &s) == -1);
 }
 
+static void test_playtime(void)
+{
+    const char *p = at("playtime.txt");
+    /* no file: nothing played */
+    CHECK(playtime_read(p, "Game.gba") == 0);
+    CHECK(playtime_write(p, "Game.gba", 90) == 0);
+    CHECK(playtime_read(p, "Game.gba") == 90);
+
+    /* names with spaces, and several games side by side: each keeps its own line */
+    CHECK(playtime_write(p, "Metroid Fusion (USA).gba", 3725) == 0);
+    CHECK(playtime_read(p, "Game.gba") == 90);
+    CHECK(playtime_read(p, "Metroid Fusion (USA).gba") == 3725);
+    CHECK(playtime_write(p, "Game.gba", 100) == 0);
+    CHECK(playtime_read(p, "Game.gba") == 100);
+    CHECK(playtime_read(p, "Metroid Fusion (USA).gba") == 3725);
+
+    /* a name that only starts like another is a different game */
+    CHECK(playtime_read(p, "Game") == 0);
+    CHECK(playtime_read(p, "Game.gba.bak") == 0);
+
+    /* a hand-edited file with nonsense and Windows line ends: the nonsense is ignored, the rest still read */
+    put("playtime.txt", "garbage\r\n-5 Bad.gba\r\n42 Mine.gba\r\n");
+    CHECK(playtime_read(p, "Mine.gba") == 42);
+    CHECK(playtime_read(p, "Bad.gba") == 0);
+    CHECK(playtime_write(p, "Mine.gba", 43) == 0);
+    CHECK(playtime_read(p, "Mine.gba") == 43);
+
+    /* a folder that cannot be written: an error, not a crash */
+    CHECK(playtime_write(at("missing/playtime.txt"), "Game.gba", 1) == -1);
+}
+
 int main(void)
 {
     snprintf(dir, sizeof dir, "/tmp/onecart-unit-XXXXXX");
@@ -205,6 +237,7 @@ int main(void)
     test_find_rom();
     test_settings_read();
     test_settings_write();
+    test_playtime();
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
     if (system(cmd)) fprintf(stderr, "could not remove %s\n", dir);

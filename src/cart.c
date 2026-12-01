@@ -30,6 +30,7 @@
 #include "menu.h"
 #include "saves.h"
 #include "storage.h"
+#include "playtime.h"
 #include "update.h"
 #include "video.h"
 
@@ -40,6 +41,22 @@ char rom[512], sav[512], state[512];
 volatile sig_atomic_t stop_requested, restart_requested, menu_signal;
 
 static char sysdir[512];
+
+static char playtime_path[600];
+static long played_before;      /* seconds of this game from earlier sessions */
+
+long played_total(void)
+{
+    return played_before + (shown_once ? (long)(now() - first_frame_at) : 0);
+}
+
+void playtime_save(void)
+{
+    if (!rom[0] || !shown_once) return;
+    const char *game = strrchr(rom, '/');
+    game = game ? game + 1 : rom;
+    if (playtime_write(playtime_path, game, played_total())) logm("play time -> %s: %s", playtime_path, strerror(errno));
+}
 
 static void on_signal(int s) { if (s == SIGUSR1) restart_requested = 1; stop_requested = 1; }
 static void on_menu_signal(int s) { (void)s; menu_signal = 1; }
@@ -149,6 +166,7 @@ static void finish(int how)
     if (have_state) logm("state -> %s: %s", state, store(state, snap, n) ? strerror(errno) : "ok");
     if (sram_snap && store(sav, sram_snap, sram_n)) logm("battery save -> %s: %s", sav, strerror(errno));
     if (settings_write(ini, &cfg)) logm("settings -> %s: %s", ini, strerror(errno));
+    playtime_save();
     logm("finished after %.1f s of play; powering %s", now() - first_frame_at, how == RB_AUTOBOOT ? "back up (reboot)" : "off");
     log_close();
     sync();
@@ -338,6 +356,8 @@ static void game_loop(struct session *s)
         if (menu_signal) { menu_signal = 0; s->open_menu = 1; }
         if (s->open_menu) {
             s->open_menu = 0;
+            /* the game is paused under the menu, so a card write here costs no frames */
+            playtime_save();
             if (menu()) finish(RB_POWER_OFF);
             s->ff_toggle = 0;
             present();
@@ -375,7 +395,7 @@ int main(int argc, char **argv)
     char logpath[600];
     snprintf(logpath, sizeof logpath, "%s/log.txt", sysdir);
     log_open(logpath);
-    logm("onecart start (kernel up for %.3f s)", t0);
+    logm("onecart %s start (kernel up for %.3f s)", ONECART_VERSION, t0);
     hwwdt_open();
     hwwdt_feed();
     settings_read(ini, &cfg);
@@ -390,6 +410,11 @@ int main(int argc, char **argv)
     int gameless = find_rom(gamedir, rom, sizeof rom, sav, sizeof sav, state, sizeof state) != 0;
     if (gameless) logm("no ROM in %s", gamedir);
     else logm("rom %s", rom);
+    snprintf(playtime_path, sizeof playtime_path, "%s/playtime.txt", sysdir);
+    if (!gameless) {
+        const char *game = strrchr(rom, '/');
+        played_before = playtime_read(playtime_path, game ? game + 1 : rom);
+    }
 
     backlight_find();
     backlight_apply();

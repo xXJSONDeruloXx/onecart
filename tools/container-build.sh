@@ -35,13 +35,13 @@ fi
 make -C mgba/build-a64 mgba_libretro -j"$(nproc)" >>/build/mgba.log 2>&1 || { tail -30 /build/mgba.log; exit 1; }
 
 step "frontend and init (static)"
-CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c update.c"
+CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c update.c playtime.c"
 INIT_SRC="init.c maintenance.c settings.c storage.c hwwdt.c"
 # OneCart's own sources build without warnings; the core and tinyalsa are linked as they come
 rm -rf /build/obj && mkdir -p /build/obj
 for f in $(echo $CART_SRC $INIT_SRC | tr ' ' '\n' | sort -u); do
   $CC -O2 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Werror -Itinyalsa/include -Imgba/src/platform/libretro \
-    -c /w/src/$f -o /build/obj/${f%.c}.o
+    -DONECART_VERSION="\"${ONECART_VERSION:-dev}\"" -c /w/src/$f -o /build/obj/${f%.c}.o
 done
 $CC -O2 -static -o /build/cart $(printf '/build/obj/%s ' ${CART_SRC//.c/.o}) tinyalsa/src/pcm.c tinyalsa/src/mixer.c -Itinyalsa/include \
   mgba/build-a64/mgba_libretro.a -lm -lpthread
