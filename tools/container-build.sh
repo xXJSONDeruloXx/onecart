@@ -35,7 +35,7 @@ fi
 make -C mgba/build-a64 mgba_libretro -j"$(nproc)" >>/build/mgba.log 2>&1 || { tail -30 /build/mgba.log; exit 1; }
 
 step "frontend and init (static)"
-CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c"
+CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c update.c"
 INIT_SRC="init.c maintenance.c settings.c storage.c hwwdt.c"
 # OneCart's own sources build without warnings; the core and tinyalsa are linked as they come
 rm -rf /build/obj && mkdir -p /build/obj
@@ -105,9 +105,9 @@ card_image() {
   # the cartridge boot loader at 8 KiB, where the boot ROM looks for it. Left out of development images, which go on the slot-2 card: the
   # boot ROM can boot from that slot too when slot 1 fails, and must then find nothing there
   [ -n "$UBOOT" ] && dd if=$UBOOT of=$IMG bs=1024 seek=8 conv=notrunc status=none
-  # the update for a card already in use: onecart/boot/ and onecart/extlinux/ only, extracted over the CART drive (saves, settings and
-  # model.txt stay)
-  python3 /w/tools/mkupdate.py /build/img ${IMG%.img}-update.zip
+  # the update for a card already in use: onecart/boot/ and onecart/extlinux/ only (saves, settings and model.txt stay). The same for DDR4
+  # and DDR3 cards, so it is made once
+  if [ "$IMG" = /w/out/onecart.img ]; then python3 /w/tools/mkupdate.py /build/img /w/out/onecart-update.zip; fi
   rm -rf /build/img /build/part.img
   echo "$IMG:"; mdir -i $IMG@@16M ::/ | tail -n +4
 }
@@ -118,7 +118,7 @@ mkdir -p /w/out/extlinux && for d in /w/out/kernel/dtb/*.dtb; do boot_entries /w
 # SLOT1=1: the final slot-1 cards with their boot loaders, one for DDR4 handhelds (most) and one for DDR3 ones
 if [ -n "${SLOT1:-}" ]; then
   card_image /w/out/onecart.img /w/out/kernel/dtb /w/out/uboot/cart-ddr4.bin
-  card_image /w/out/onecart-ddr3.img /w/out/kernel/dtb-ddr3 /w/out/uboot/cart-ddr3.bin
+  card_image /w/out/onecart-ddr3.img /w/out/kernel/dtb /w/out/uboot/cart-ddr3.bin
 else
   card_image /w/out/onecart.img /w/out/kernel/dtb ""
 fi
