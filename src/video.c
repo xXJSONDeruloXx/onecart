@@ -257,17 +257,28 @@ static inline uint32_t to_xrgb(const void *src, int i)
 
 /* ---------------------------------------------------------------- overlays and the power-off effect */
 
-static void osd_draw(void)
+/* The overlay's corner of the landscape picture. Over the plain picture it is drawn into osd_buf, where OSD_KEY lets the game show
+ * through, and laid over the panel rows as they are written: composing the whole picture first costs a rotated full-screen copy, which
+ * on a portrait panel (RG28XX) made frames late and the sound crackle while a level bar was up. */
+#define OSD_X0 20
+#define OSD_Y0 20
+#define OSD_W 260
+#define OSD_H 24
+#define OSD_KEY 0xff000000u
+static uint32_t osd_buf[MAX_W * MAX_H];
+static int osd_on;
+
+static void osd_draw(uint32_t *buf)
 {
     if (osd.kind == OSD_NONE || now() > osd.until) { osd.kind = OSD_NONE; return; }
-    int bx = 20, by = 20;
+    int bx = OSD_X0, by = OSD_Y0;
     switch (osd.kind) {
     case OSD_VOLUME: case OSD_BRIGHTNESS: {
         uint32_t col = osd.kind == OSD_VOLUME ? 0x40a0ff : 0xffd040;
         for (int i = 0; i < 20; i++)
             for (int y = 0; y < 14; y++)
                 for (int x = 0; x < 9; x++)
-                    frame_buf[(by + y) * lw + bx + i * 12 + x] = i < osd.value ? col : 0x303030;
+                    buf[(by + y) * lw + bx + i * 12 + x] = i < osd.value ? col : 0x303030;
         break;
     }
     case OSD_FF: case OSD_REWIND: {
@@ -276,7 +287,7 @@ static void osd_draw(void)
                 int len = y < 12 ? y : 23 - y;
                 for (int x = 0; x <= len; x++) {
                     int px = osd.kind == OSD_FF ? bx + t * 14 + x : bx + t * 14 + 12 - x;
-                    frame_buf[(by + y) * lw + px] = 0xffffff;
+                    buf[(by + y) * lw + px] = 0xffffff;
                 }
             }
         break;
@@ -284,7 +295,7 @@ static void osd_draw(void)
     case OSD_SAVED: case OSD_LOADED: case OSD_RESET: {
         uint32_t col = osd.kind == OSD_SAVED ? 0x40d060 : osd.kind == OSD_LOADED ? 0x40a0ff : osd.kind == OSD_RESET ? 0xffffff : 0xff6040;
         for (int y = 0; y < 16; y++)
-            for (int x = 0; x < 16; x++) frame_buf[(by + y) * lw + bx + x] = col;
+            for (int x = 0; x < 16; x++) buf[(by + y) * lw + bx + x] = col;
         break;
     }
     }
@@ -369,8 +380,38 @@ void blit(const uint32_t *src)
 
 void present(void)
 {
-    osd_draw();
+    osd_draw(frame_buf);
     blit(tube_compose());
+}
+
+/* the overlay into osd_buf for the direct paths; 0 when none is shown */
+static int osd_prepare(void)
+{
+    if (osd.kind == OSD_NONE || now() > osd.until) { osd.kind = OSD_NONE; return 0; }
+    for (int y = OSD_Y0; y < OSD_Y0 + OSD_H && y < lh; y++)
+        for (int x = OSD_X0; x < OSD_X0 + OSD_W && x < lw; x++) osd_buf[y * lw + x] = OSD_KEY;
+    osd_draw(osd_buf);
+    return 1;
+}
+
+/* landscape row ly's overlay pixels into d, where landscape x lands at d[x * step] */
+static inline void osd_row(uint32_t *d, int ly, int step)
+{
+    if (!osd_on || ly < OSD_Y0 || ly >= OSD_Y0 + OSD_H) return;
+    for (int x = OSD_X0; x < OSD_X0 + OSD_W && x < lw; x++) {
+        uint32_t v = osd_buf[ly * lw + x];
+        if (v != OSD_KEY) d[x * step] = v;
+    }
+}
+
+/* landscape column lx's overlay pixels into d, a panel row on a 270-degree panel (landscape y lands at d[y]) */
+static inline void osd_col(uint32_t *d, int lx)
+{
+    if (!osd_on || lx < OSD_X0 || lx >= OSD_X0 + OSD_W) return;
+    for (int y = OSD_Y0; y < OSD_Y0 + OSD_H && y < lh; y++) {
+        uint32_t v = osd_buf[y * lw + lx];
+        if (v != OSD_KEY) d[y] = v;
+    }
 }
 
 /* ---------------------------------------------------------------- scaling */
@@ -453,11 +494,14 @@ static void draw_direct_to(uint32_t *dst, const uint32_t *unused)
     for (int lx = 0; lx < lw; lx++) {
         uint32_t *d = dst + (fb_h - 1 - lx) * fb_stride;
         int px = lx - pic_x;
-        if (px < 0 || px >= pic_w) { memset(d, 0, (size_t)lh * 4); continue; }
-        const uint32_t *col = src_buf + xmap[px];
-        for (int ly = 0; ly < pic_y; ly++) d[ly] = 0;
-        for (int y = 0; y < pic_h; y++) d[pic_y + y] = filtered(col[ymap[y] * src_w], px, y);
-        for (int ly = pic_y + pic_h; ly < lh; ly++) d[ly] = 0;
+        if (px < 0 || px >= pic_w) memset(d, 0, (size_t)lh * 4);
+        else {
+            const uint32_t *col = src_buf + xmap[px];
+            for (int ly = 0; ly < pic_y; ly++) d[ly] = 0;
+            for (int y = 0; y < pic_h; y++) d[pic_y + y] = filtered(col[ymap[y] * src_w], px, y);
+            for (int ly = pic_y + pic_h; ly < lh; ly++) d[ly] = 0;
+        }
+        osd_col(d, lx);
     }
 }
 
@@ -468,11 +512,14 @@ static void draw_direct_landscape_to(uint32_t *dst, const uint32_t *unused)
     for (int ly = 0; ly < lh; ly++) {
         uint32_t *d = dst + ly * fb_stride;
         int py = ly - pic_y;
-        if (py < 0 || py >= pic_h) { memset(d, 0, (size_t)lw * 4); continue; }
-        const uint32_t *row = src_buf + ymap[py] * src_w;
-        for (int x = 0; x < pic_x; x++) d[x] = 0;
-        for (int x = 0; x < pic_w; x++) d[pic_x + x] = filtered(row[xmap[x]], x, py);
-        for (int x = pic_x + pic_w; x < lw; x++) d[x] = 0;
+        if (py < 0 || py >= pic_h) memset(d, 0, (size_t)lw * 4);
+        else {
+            const uint32_t *row = src_buf + ymap[py] * src_w;
+            for (int x = 0; x < pic_x; x++) d[x] = 0;
+            for (int x = 0; x < pic_w; x++) d[pic_x + x] = filtered(row[xmap[x]], x, py);
+            for (int x = pic_x + pic_w; x < lw; x++) d[x] = 0;
+        }
+        osd_row(d, ly, 1);
     }
 }
 
@@ -488,11 +535,14 @@ void video_cb(const void *data, unsigned width, unsigned height, size_t pitch)
     src_w = width;
     src_h = height;
     double p0 = now();
-    /* while nothing is drawn over the game, it goes straight to the panel; overlays and effects are composed in frame_buf first */
-    int plain = osd.kind == OSD_NONE && tube >= 1;
-    if (plain && cfg.rotate == 270) { layout(); draw_pages(draw_direct_to, NULL); }
-    else if (plain && cfg.rotate == 0) { layout(); draw_pages(draw_direct_landscape_to, NULL); }
-    else { render_frame_buf(); present(); }
+    /* the game goes straight to the panel, a level bar or mark laid over the rows it covers; the power-off effect and the other panel
+     * turns are composed in frame_buf first */
+    int direct = tube >= 1 && (cfg.rotate == 270 || cfg.rotate == 0);
+    if (direct) {
+        osd_on = osd_prepare();
+        layout();
+        draw_pages(cfg.rotate == 270 ? draw_direct_to : draw_direct_landscape_to, NULL);
+    } else { render_frame_buf(); present(); }
     present_ms += (now() - p0) * 1000;
     if (!shown_once) {
         shown_once = 1;
