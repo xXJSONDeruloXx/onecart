@@ -125,7 +125,10 @@ it, installs it with a progress bar, deletes it and restarts into your game. The
 and `onecart/extlinux/` change; the game, saves, settings and `model.txt` stay. A damaged download installs nothing: the handheld says so
 and renames it to `.failed`.
 
-Extracting the zip onto the `CART` drive yourself, replacing the files, does the same.
+<p align="center"><img src="docs/img/update.png" alt="The update screen: UPDATING ONECART V0.3.2, DO NOT POWER OFF, and a progress bar" width="420"></p>
+
+Extracting the zip onto the `CART` drive yourself, replacing the files, does the same (a card on v0.3.0, which has no updater yet, is
+updated this way once).
 
 Cards from before v0.3.0 need the new image written instead: the boot loader and the card's layout changed. Copy the game and its saves
 off the card, write the image, copy them back into the root and set the model in `onecart/model.txt`. To keep your settings, copy the old
