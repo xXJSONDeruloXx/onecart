@@ -186,7 +186,8 @@ flowchart LR
 - `kernel/`: a trimmed kernel without network, GPU, USB host, modules or a text console, with the initramfs built in.
 - `src/init.c`: PID 1. It finds the card, runs the frontend, and powers off or resets once the card is unmounted.
 - `src/maintenance.c`: over USB, the handheld offers a serial console (g_serial) with a small command shell (`tools/oc.py`). With it, a
-  running cartridge can be inspected and its files replaced without opening the card slot. `usb_shell = 0` in `onecart/settings.ini` turns it off.
+  running cartridge can be inspected, its files replaced and its buttons pressed (`press menu+x 1500`) without opening the card slot or
+  touching it. `usb_shell = 0` in `onecart/settings.ini` turns it off.
 - The frontend, built on the libretro mGBA core, drives the framebuffer, ALSA and evdev directly:
   - `src/cart.c`: the session: start, the game loop (input, frames, pacing, background saves) and the save at power-off.
   - `src/video.c`: the framebuffer, triple-buffered with a flipper thread, scaling, filters, overlays and the power-off effect.

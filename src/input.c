@@ -5,8 +5,10 @@
 #include <poll.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include "buttons.h"
 #include "cart.h"
 #include "device.h"
 #include "libretro.h"
@@ -24,6 +26,14 @@ static uint32_t in_seen;   /* event nodes already open */
 
 void input_open(void)
 {
+    static int fifo_tried;
+    if (!fifo_tried && in_n < MAX_DEV) {
+        fifo_tried = 1;
+        /* read and write, so the pipe never reads as closed between two of the shell's presses */
+        mkfifo(BUTTONS_FIFO, 0600);
+        int fd = open(BUTTONS_FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) in_fd[in_n++] = fd;
+    }
     for (int i = 0; i < 32 && in_n < MAX_DEV; i++) {
         if (in_seen & (1u << i)) continue;
         char p[64];
@@ -102,8 +112,8 @@ int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned 
     if (held[BTN_MODE]) return 0;  /* menu chords never reach the game */
     switch (id) {
     /* X held is turbo A and Y held turbo B: pressed for 3 frames, let go for 3 (10 presses a second) */
-    case RETRO_DEVICE_ID_JOYPAD_A: return held[BTN_EAST] || (held[BTN_NORTH] && (frame_no / 3) % 2);
-    case RETRO_DEVICE_ID_JOYPAD_B: return held[BTN_SOUTH] || (held[BTN_WEST] && (frame_no / 3) % 2);
+    case RETRO_DEVICE_ID_JOYPAD_A: return held[BTN_EAST] || (held[PAD_X] && (frame_no / 3) % 2);
+    case RETRO_DEVICE_ID_JOYPAD_B: return held[BTN_SOUTH] || (held[PAD_Y] && (frame_no / 3) % 2);
     case RETRO_DEVICE_ID_JOYPAD_UP: return held[BTN_DPAD_UP];
     case RETRO_DEVICE_ID_JOYPAD_DOWN: return held[BTN_DPAD_DOWN];
     case RETRO_DEVICE_ID_JOYPAD_LEFT: return held[BTN_DPAD_LEFT];
