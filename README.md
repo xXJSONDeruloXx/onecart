@@ -193,6 +193,9 @@ Debug images (`DEBUG_SECONDS=n`) play for n seconds, write a screenshot and the 
 
 ## Licenses
 
+OneCart's own code is licensed under the GNU General Public License, version 2 or (at your option) any later version: see `LICENSE`. The
+scanline and LCD grid filters follow mGBA's scanlines and LCD shaders by Dominus Iniquitatis (MIT), as noted in `src/video.c`.
+
 The kernel is GPL-2.0 (sources: kernel.org 7.2 plus the ROCKNIX patches at the commit pinned in `kernel/build.sh`). The mGBA core is MPL-2.0
 (libretro/mgba). U-Boot is GPL-2.0 and TF-A BSD-3-Clause. tinyalsa is BSD-3-Clause. Everything needed to rebuild the images is in this repository.
 OneCart ships no games. The screenshots were taken on an RG35XX SP and show games only to show the firmware.

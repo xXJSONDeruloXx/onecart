@@ -381,12 +381,23 @@ static uint32_t src_buf[256 * 224];
 static int src_w, src_h;
 static int pic_w, pic_h, pic_x, pic_y;   /* the scaled picture's size and place in the landscape screen */
 static int xmap[MAX_W], ymap[MAX_H];
-static uint8_t xedge[MAX_W], yedge[MAX_H];   /* the picture's last column/row of each game pixel (screen filters) */
+/* The screen filters follow mGBA's scanlines and LCD shaders (Copyright (C) 2017 Dominus Iniquitatis, MIT licence; see
+ * res/shaders/scanlines.shader and lcd.shader in mGBA). Each game pixel is split into 2 rows (scanlines: the first at half brightness) or
+ * into 3 x 3 (LCD grid: the first row and column at 90%). A screen pixel takes the part of its game pixel where it starts (as xmap and
+ * ymap pick the game pixel), so the pattern stays even at scales that are not whole numbers. */
+static uint8_t scan_row[MAX_H], lcd_col[MAX_W], lcd_row[MAX_H];
 
-/* scanlines darken the last row of each game pixel, the LCD grid its last row and column */
+/* where screen pixel i starts in its game pixel, in parts of n */
+static int part(int i, int src, int full, int n)
+{
+    return (int)((long)i * src % full * n / full);
+}
+
 static inline uint32_t filtered(uint32_t v, int x, int y)
 {
-    if (cfg.screen_filter == 1 ? yedge[y] : cfg.screen_filter == 2 ? (xedge[x] | yedge[y]) : 0) return (v >> 1) & 0x7f7f7f;
+    if (cfg.screen_filter == 1) return scan_row[y] ? (v >> 1) & 0x7f7f7f : v;
+    if (cfg.screen_filter == 2 && (lcd_col[x] | lcd_row[y]))
+        return ((v & 0xff00ff) * 230 >> 8 & 0xff00ff) | ((v & 0x00ff00) * 230 >> 8 & 0x00ff00);
     return v;
 }
 
@@ -416,8 +427,11 @@ static void layout(void)
     pic_y = (lh - pic_h) / 2;
     for (int x = 0; x < pic_w; x++) xmap[x] = (x + cx) * src_w / full_w;
     for (int y = 0; y < pic_h; y++) ymap[y] = (y + cy) * src_h / full_h;
-    for (int x = 0; x < pic_w; x++) xedge[x] = x + 1 == pic_w || xmap[x + 1] != xmap[x];
-    for (int y = 0; y < pic_h; y++) yedge[y] = y + 1 == pic_h || ymap[y + 1] != ymap[y];
+    for (int x = 0; x < pic_w; x++) lcd_col[x] = part(x + cx, src_w, full_w, 3) == 0;
+    for (int y = 0; y < pic_h; y++) {
+        lcd_row[y] = part(y + cy, src_h, full_h, 3) == 0;
+        scan_row[y] = part(y + cy, src_h, full_h, 2) == 0;
+    }
 }
 
 void render_frame_buf(void)
