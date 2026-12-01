@@ -8,7 +8,7 @@ if [ "$(uname -s)" = Linux ] && command -v cc >/dev/null; then
   out=$(mktemp)
   trap 'rm -f "$out"' EXIT
   cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-format-truncation -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -o "$out" tests/unit.c src/settings.c src/storage.c src/playtime.c
+    -o "$out" tests/unit.c src/settings.c src/storage.c src/pergame.c src/guide.c
   "$out"
 else
   path() { cygpath -w "$1" 2>/dev/null || echo "$1"; }

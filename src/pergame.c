@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "playtime.h"
+#include "pergame.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -8,16 +8,16 @@
 
 #include "storage.h"
 
-/* the game named on a line, after its seconds: the rest of the line, so names with spaces work */
-static const char *line_game(const char *line, long *seconds)
+/* the game named on a line, after its number: the rest of the line, so names with spaces work */
+static const char *line_game(const char *line, long *value)
 {
     char *end;
-    *seconds = strtol(line, &end, 10);
+    *value = strtol(line, &end, 10);
     if (end == line || *end != ' ') return NULL;
     return end + 1;
 }
 
-long playtime_read(const char *path, const char *game)
+long pergame_read(const char *path, const char *game)
 {
     size_t n;
     char *text = slurp(path, &n);
@@ -40,7 +40,7 @@ long playtime_read(const char *path, const char *game)
     return found;
 }
 
-int playtime_write(const char *path, const char *game, long seconds)
+int pergame_write(const char *path, const char *game, long value)
 {
     size_t n = 0, len = strlen(game);
     char *text = slurp(path, &n);
@@ -61,7 +61,7 @@ int playtime_write(const char *path, const char *game, long seconds)
         if (!mine && cut) fprintf(f, "%.*s\n", (int)cut, line);
         line = nl ? nl + 1 : text + n;
     }
-    fprintf(f, "%ld %s\n", seconds, game);
+    fprintf(f, "%ld %s\n", value, game);
     fclose(f);
     free(text);
     int r = store(path, out, out_n);

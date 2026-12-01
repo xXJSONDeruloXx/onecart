@@ -34,12 +34,18 @@ If the screen stays dark and nothing starts, your handheld may be one of the few
 
 ## Playing
 
-A tap on **Menu** pauses the game under the menu shown above:
+A tap on **Menu** pauses the game under the menu shown above. **L1 and R1 page** between its three pages, **Guide**, **Menu** and
+**Controls**, and the menu opens again on the page and the row you last used, even after powering off.
 
-- **Info:** the battery level and how long you have played.
-- **Rows:** resume, save or load the manual slot, volume, start muted, brightness, fast-forward speed, the picture, reset the game, and save
-  and power off.
-- **Navigation:** D-pad up and down picks a row, left and right change a value, A chooses, B or Menu goes back.
+- **Menu:** the game's name, the battery level, how long you have played the game in all, and OneCart's version; then resume, save or
+  load the manual slot, volume, start muted, brightness, fast-forward speed, the picture, reset the game, and save and power off. D-pad up
+  and down picks a row, left and right change a value, A chooses, B or Menu goes back.
+- **Controls:** every button and what it does, as in the table below.
+- **Guide:** a text guide for the game, such as a walkthrough from GameFAQs: copy it as a `.txt` file next to the game (named like the
+  game if there are several). Up and down scroll a line, left and right a page, and **A lists its chapters** to jump to one. The guide
+  opens where you left it, even after powering off.
+
+<p align="center"><img src="docs/img/pages.png" alt="The guide and controls pages of the menu" width="860"></p>
 
 Changes are kept in `onecart/settings.ini`. Held with another button, Menu is a modifier instead:
 
@@ -51,7 +57,7 @@ Changes are kept in `onecart/settings.ini`. Held with another button, Menu is a 
 | R2 (hold) | fast-forward |
 | Menu + R1 | fast-forward on or off |
 | L2 (hold) | rewind |
-| Menu + A / Menu + B | turbo A / turbo B on or off |
+| X (hold) / Y (hold) | turbo A / turbo B |
 | Menu + Select | save to the manual slot |
 | Menu + Start | load the manual slot |
 | Menu + X (hold 1 s) | reset the game (L2 rewinds out of an accidental reset) |
@@ -90,7 +96,9 @@ cartridge, as Windows shows it:
 | `<game>.sav` | its battery save, compatible with other emulators |
 | `<game>.state` | the resume state (mGBA format) |
 | `<game>.state.1` | the manual save slot (Menu+Select / Menu+Start) |
+| `<game>.txt` | a guide for the game, if you add one (any `.txt` next to the game) |
 | `onecart/settings.ini` | settings: the picture, fast-forward speed, rewind length, autosave interval, volume, brightness, the USB shell |
+| `onecart/playtime.txt`, `onecart/guide-places.txt` | each game's play time and where its guide was left |
 | `onecart/model.txt` | which handheld the card boots on |
 | `onecart/log.txt`, `onecart/boot-log.txt` | what the last session and boot did, to send along with a problem report |
 | `onecart/boot/`, `onecart/extlinux/` | the firmware |
@@ -151,7 +159,7 @@ tools/release.sh v0.3.0                # the release files in out/rel: images, u
 ROM=game.gba tools/build.sh            # with a ROM on it
 uboot/build.sh cart-ddr4               # the slot-1 boot loaders (TF-A + U-Boot): out/uboot/cart-ddr4.bin, and cart-ddr3
 ONLY=userspace tools/build.sh          # only the frontend and init (out/cart, out/init): a minute instead of the kernel's build
-tools/unit-test.sh                     # unit tests for card writes, finding the game and settings.ini (sanitizers on)
+tools/unit-test.sh                     # unit tests for card writes, finding the game, settings.ini, guides (sanitizers on)
 tools/test.sh                          # runs the frontend headless under qemu: power cycles, corrupted and unwritable saves, a bad
                                        # settings.ini, the card's layout, no game, slot 2 (a generated test program; ROM=game.gba for a real game)
 tools/deploy.sh                        # installs the build on a running OneCart over USB and restarts it (state saved first)
@@ -183,7 +191,8 @@ flowchart LR
   - `src/cart.c`: the session: start, the game loop (input, frames, pacing, background saves) and the save at power-off.
   - `src/video.c`: the framebuffer, triple-buffered with a flipper thread, scaling, filters, overlays and the power-off effect.
   - `src/audio.c`: the sound card, resampled to the panel's pace. `src/input.c`: buttons, hold-to-repeat and the game's joypad.
-  - `src/menu.c`: the menu and the gameless screen. `src/saves.c`: states, the battery save, the background writer and rewind.
+  - `src/menu.c`: the menu's pages and the gameless screen. `src/guide.c`: a text guide, wrapped to the screen, and its chapters.
+  - `src/saves.c`: states, the battery save, the background writer and rewind. `src/pergame.c`: play time and guide places per game.
   - `src/update.c`: an update zip in the card's root, checked and installed into `onecart/` at power-on.
   - `src/settings.c`, `src/storage.c`: `settings.ini` and crash-safe card writes (temporary file, flush, rename), unit-tested in `tests/`.
 - `src/hwwdt.c`: the watchdog. Only OneCart feeds it, so any hang restarts the handheld.

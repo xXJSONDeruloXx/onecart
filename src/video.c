@@ -281,7 +281,7 @@ static void osd_draw(void)
             }
         break;
     }
-    case OSD_SAVED: case OSD_LOADED: case OSD_TURBO: case OSD_RESET: {
+    case OSD_SAVED: case OSD_LOADED: case OSD_RESET: {
         uint32_t col = osd.kind == OSD_SAVED ? 0x40d060 : osd.kind == OSD_LOADED ? 0x40a0ff : osd.kind == OSD_RESET ? 0xffffff : 0xff6040;
         for (int y = 0; y < 16; y++)
             for (int x = 0; x < 16; x++) frame_buf[(by + y) * lw + bx + x] = col;

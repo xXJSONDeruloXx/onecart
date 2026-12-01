@@ -30,7 +30,7 @@
 #include "menu.h"
 #include "saves.h"
 #include "storage.h"
-#include "playtime.h"
+#include "pergame.h"
 #include "update.h"
 #include "video.h"
 
@@ -40,7 +40,7 @@ char card[256], gamedir[256], ini[512];
 char rom[512], sav[512], state[512];
 volatile sig_atomic_t stop_requested, restart_requested, menu_signal;
 
-static char sysdir[512];
+char sysdir[512];
 
 static char playtime_path[600];
 static long played_before;      /* seconds of this game from earlier sessions */
@@ -55,7 +55,7 @@ void playtime_save(void)
     if (!rom[0] || !shown_once) return;
     const char *game = strrchr(rom, '/');
     game = game ? game + 1 : rom;
-    if (playtime_write(playtime_path, game, played_total())) logm("play time -> %s: %s", playtime_path, strerror(errno));
+    if (pergame_write(playtime_path, game, played_total())) logm("play time -> %s: %s", playtime_path, strerror(errno));
 }
 
 static void on_signal(int s) { if (s == SIGUSR1) restart_requested = 1; stop_requested = 1; }
@@ -204,8 +204,6 @@ static void chord(struct session *s, int code)
         rep_press(code);
         break;
     case BTN_TR: s->ff_toggle = !s->ff_toggle; osd_show(OSD_FF, s->ff_toggle ? 1.0 : 0.3); break;
-    case BTN_EAST: turbo_a = !turbo_a; osd_show(OSD_TURBO, 0.8); break;
-    case BTN_SOUTH: turbo_b = !turbo_b; osd_show(OSD_TURBO, 0.8); break;
     case BTN_SELECT: manual_slot(slot, sizeof slot); if (!save_state(slot)) osd_show(OSD_SAVED, 1); break;
     case BTN_START: manual_slot(slot, sizeof slot); if (!load_state(slot)) osd_show(OSD_LOADED, 1); break;
     }
@@ -413,7 +411,7 @@ int main(int argc, char **argv)
     snprintf(playtime_path, sizeof playtime_path, "%s/playtime.txt", sysdir);
     if (!gameless) {
         const char *game = strrchr(rom, '/');
-        played_before = playtime_read(playtime_path, game ? game + 1 : rom);
+        played_before = pergame_read(playtime_path, game ? game + 1 : rom);
     }
 
     backlight_find();

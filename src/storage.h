@@ -3,7 +3,7 @@
 #pragma once
 #include <stddef.h>
 
-/* the whole file in a malloc'd buffer; NULL when it is missing, empty or unreadable */
+/* the whole file in a malloc'd buffer, with a 0 after its last byte; NULL when it is missing, empty or unreadable */
 void *slurp(const char *path, size_t *size);
 
 /* Written to a temporary name, flushed to the card, then renamed over the old file: a power cut leaves either the old or the new one.

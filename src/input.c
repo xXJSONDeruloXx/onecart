@@ -16,7 +16,6 @@
 #define MAX_DEV 12
 
 uint8_t held[KEY_MAX + 1];
-int turbo_a, turbo_b;
 unsigned frame_no;
 double levels_changed;
 
@@ -102,10 +101,9 @@ int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned 
     if (port || device != RETRO_DEVICE_JOYPAD) return 0;
     if (held[BTN_MODE]) return 0;  /* menu chords never reach the game */
     switch (id) {
-    case RETRO_DEVICE_ID_JOYPAD_A: return held[BTN_EAST] && (!turbo_a || (frame_no / 3) % 2);
-    case RETRO_DEVICE_ID_JOYPAD_B: return held[BTN_SOUTH] && (!turbo_b || (frame_no / 3) % 2);
-    case RETRO_DEVICE_ID_JOYPAD_X: return held[BTN_NORTH];
-    case RETRO_DEVICE_ID_JOYPAD_Y: return held[BTN_WEST];
+    /* X held is turbo A and Y held turbo B: pressed for 3 frames, let go for 3 (10 presses a second) */
+    case RETRO_DEVICE_ID_JOYPAD_A: return held[BTN_EAST] || (held[BTN_NORTH] && (frame_no / 3) % 2);
+    case RETRO_DEVICE_ID_JOYPAD_B: return held[BTN_SOUTH] || (held[BTN_WEST] && (frame_no / 3) % 2);
     case RETRO_DEVICE_ID_JOYPAD_UP: return held[BTN_DPAD_UP];
     case RETRO_DEVICE_ID_JOYPAD_DOWN: return held[BTN_DPAD_DOWN];
     case RETRO_DEVICE_ID_JOYPAD_LEFT: return held[BTN_DPAD_LEFT];

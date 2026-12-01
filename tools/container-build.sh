@@ -35,7 +35,7 @@ fi
 make -C mgba/build-a64 mgba_libretro -j"$(nproc)" >>/build/mgba.log 2>&1 || { tail -30 /build/mgba.log; exit 1; }
 
 step "frontend and init (static)"
-CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c update.c playtime.c"
+CART_SRC="cart.c video.c audio.c input.c menu.c saves.c settings.c storage.c device.c log.c hwwdt.c update.c pergame.c guide.c"
 INIT_SRC="init.c maintenance.c settings.c storage.c hwwdt.c"
 # OneCart's own sources build without warnings; the core and tinyalsa are linked as they come
 rm -rf /build/obj && mkdir -p /build/obj

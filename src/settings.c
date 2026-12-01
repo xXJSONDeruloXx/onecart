@@ -28,6 +28,8 @@ static const struct key {
     { "ghosting", offsetof(struct settings, ghosting), 0, 3, 1 },
     { "start_muted", offsetof(struct settings, start_muted), 0, 1, 1 },
     { "usb_shell", offsetof(struct settings, usb_shell), 0, 1, 0 },
+    { "menu_page", offsetof(struct settings, menu_page), 0, 2, 1 },
+    { "menu_row", offsetof(struct settings, menu_row), 0, 12, 1 },
 };
 #define NKEYS (sizeof keys / sizeof keys[0])
 

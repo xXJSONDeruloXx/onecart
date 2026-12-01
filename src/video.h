@@ -12,7 +12,7 @@ extern int lw, lh;                          /* landscape size: the panel's long 
 extern int fb_w, fb_h, fb_pages;
 
 /* overlay drawn over the picture: a level bar (volume, brightness) or a mark (fast-forward, rewind, saved) */
-enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_TURBO, OSD_RESET };
+enum { OSD_NONE, OSD_VOLUME, OSD_BRIGHTNESS, OSD_FF, OSD_REWIND, OSD_SAVED, OSD_LOADED, OSD_RESET };
 struct osd { int kind; int value; double until; };
 extern struct osd osd;
 void osd_show(int kind, double seconds);
