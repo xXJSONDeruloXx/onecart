@@ -30,6 +30,7 @@
 #include "menu.h"
 #include "saves.h"
 #include "storage.h"
+#include "update.h"
 #include "video.h"
 
 struct settings cfg = SETTINGS_DEFAULTS;
@@ -395,6 +396,12 @@ int main(int argc, char **argv)
     if (s.headless) video_headless(480, 640);
     else if (video_open()) { logm("no framebuffer"); return 1; }
     video_layout_panel(&cfg.rotate);
+    /* an update copied into the card's root is installed before anything else; init then restarts the handheld into it */
+    if (update_from_card(card)) {
+        log_close();
+        sync();
+        return getenv("ONECART_INIT") ? 42 : 0;
+    }
     if (gameless) {
         if (s.headless) { logm("headless: gameless screen drawn"); return 1; }
         gameless_screen();

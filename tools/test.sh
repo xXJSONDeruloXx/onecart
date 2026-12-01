@@ -6,6 +6,8 @@
 #  - a state that cannot be written is reported, leaves no temporary file and does not stop the power-off
 #  - a hand-edited settings.ini with nonsense in it is read safely, and written back with its comments and in range
 #  - the card's root holds only the game and its saves: settings, logs and the rest are in onecart/
+#  - an update zip in the card's root is installed into onecart/ and deleted; a damaged one, or one reaching outside onecart/boot and
+#    onecart/extlinux, writes nothing
 #  - no ROM: the gameless screen; a game on a second card (slot 2) runs from there, its saves beside it
 # ROM defaults to a generated test program (tools/mkrom.py); a real game works too:  ROM=/path/to/game.gba tools/test.sh
 set -euo pipefail
@@ -117,6 +119,45 @@ echo "== the card's root: the game and its saves only"
 stray=$(cd "$card" && ls -A | grep -v -x -e onecart -e "$name" -e "$base.sav" -e "$base.state" -e "$base.state.1" || true)
 [ -z "$stray" ] || fail "OneCart left files in the card's root: $stray"
 [ -f "$card/onecart/log.txt" ] || fail "no onecart/log.txt"
+
+# an update zip as a release makes them (stored), of small files whose content is "new <name>"
+cat > "$work/mkzip.py" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+    for n in sys.argv[2:]:
+        z.writestr(n, "new " + n)
+EOF
+mkzip() { python3 "$work/mkzip.py" "$@" 2>/dev/null || python "$work/mkzip.py" "$@"; }
+upd=$card/onecart-v9.9.9.update.zip
+
+echo "== an update in the card's root: checked, installed into onecart/, deleted; the next power-on plays"
+mkzip "$upd" onecart/boot/Image.lz4 onecart/extlinux/test.conf
+run > "$work/log"; grep "update" "$work/log"
+has "update: 2 files installed" "the update was not installed"
+grep -qx "new onecart/boot/Image.lz4" "$card/onecart/boot/Image.lz4" || fail "onecart/boot/Image.lz4 not replaced"
+[ ! -e "$upd" ] || fail "the update zip was left in the card's root"
+no_tmp "$card/onecart/boot"
+run > "$work/log"
+has "resumed" "the game did not resume after the update"
+
+echo "== a damaged update: nothing written, renamed to .failed, the game plays"
+mkzip "$upd" onecart/boot/Image.lz4
+python3 -c "import sys; p=sys.argv[1]; b=open(p,'rb').read(); open(p,'wb').write(b.replace(b'new onecart', b'NEW onecart'))" "$upd" 2>/dev/null ||
+  python -c "import sys; p=sys.argv[1]; b=open(p,'rb').read(); open(p,'wb').write(b.replace(b'new onecart', b'NEW onecart'))" "$upd"
+run > "$work/log"; grep "update" "$work/log"
+has "is damaged" "a damaged update was not refused"
+grep -qx "new onecart/boot/Image.lz4" "$card/onecart/boot/Image.lz4" || fail "a damaged update changed onecart/boot/Image.lz4"
+[ -e "$upd.failed" ] && [ ! -e "$upd" ] || fail "the damaged update was not renamed to .failed"
+has "resumed" "the game did not play after a damaged update"
+rm "$upd.failed"
+
+echo "== an update that would write outside onecart/boot and onecart/extlinux: refused"
+cp "$card/onecart/settings.ini" "$work/settings.before"
+mkzip "$upd" onecart/boot/Image.lz4 onecart/settings.ini
+run > "$work/log"; grep "update" "$work/log"
+has "outside onecart/boot" "an update writing settings.ini was not refused"
+cmp -s "$card/onecart/settings.ini" "$work/settings.before" || fail "a refused update changed settings.ini"
+rm "$upd.failed"
 
 echo "== no ROM: the gameless screen"
 mkdir "$work/away" && mv "$card/$name" "$work/away/"

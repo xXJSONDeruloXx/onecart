@@ -120,8 +120,12 @@ and reports are welcome.
 
 ## Updating
 
-Download the release's `onecart-<version>.update.zip` (`_ddr3.update.zip` for a DDR3 card) and extract it onto the `CART` drive, replacing
-the files. Only `onecart/boot/` and `onecart/extlinux/` change; the game, saves, settings and `model.txt` stay.
+Copy the release's `onecart-<version>.update.zip` into the root of the card, as it is (don't unzip it), and power on. The handheld checks
+it, installs it with a progress bar, deletes it and restarts into your game. The same file fits DDR4 and DDR3 cards. Only `onecart/boot/`
+and `onecart/extlinux/` change; the game, saves, settings and `model.txt` stay. A damaged download installs nothing: the handheld says so
+and renames it to `.failed`.
+
+Extracting the zip onto the `CART` drive yourself, replacing the files, does the same.
 
 Cards from before v0.3.0 need the new image written instead: the boot loader and the card's layout changed. Copy the game and its saves
 off the card, write the image, copy them back into the root and set the model in `onecart/model.txt`. To keep your settings, copy the old
@@ -172,6 +176,7 @@ flowchart LR
   - `src/video.c`: the framebuffer, triple-buffered with a flipper thread, scaling, filters, overlays and the power-off effect.
   - `src/audio.c`: the sound card, resampled to the panel's pace. `src/input.c`: buttons, hold-to-repeat and the game's joypad.
   - `src/menu.c`: the menu and the gameless screen. `src/saves.c`: states, the battery save, the background writer and rewind.
+  - `src/update.c`: an update zip in the card's root, checked and installed into `onecart/` at power-on.
   - `src/settings.c`, `src/storage.c`: `settings.ini` and crash-safe card writes (temporary file, flush, rename), unit-tested in `tests/`.
 - `src/hwwdt.c`: the watchdog. Only OneCart feeds it, so any hang restarts the handheld.
 

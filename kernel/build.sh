@@ -100,19 +100,20 @@ step "build"
 DTBS=$(cd arch/arm64/boot/dts && ls allwinner/sun50i-h700-anbernic-*.dts | sed 's/\.dts$/.dtb/')
 DTC_FLAGS=-@ make "${M[@]}" -j"$(nproc)" Image $DTBS >/tmp/kbuild.log 2>&1 || { tail -40 /tmp/kbuild.log; exit 1; }
 cp arch/arm64/boot/Image /w/out/kernel/Image
-# one device tree per handheld, named by model (rg35xx-plus, rg40xx-h-v2-panel, ...): dtb/ for DDR4 boards, dtb-ddr3/ for DDR3 ones, whose
-# memory runs at 1.2 V (ROCKNIX's rg35xx-2024-ddr3 overlay)
-rm -rf /w/out/kernel/dtb /w/out/kernel/dtb-ddr3 && mkdir -p /w/out/kernel/dtb /w/out/kernel/dtb-ddr3
+# one device tree per handheld, named by model (rg35xx-plus, rg40xx-h-v2-panel, ...), for DDR4 and DDR3 boards alike
+rm -rf /w/out/kernel/dtb && mkdir -p /w/out/kernel/dtb
 for f in $DTBS; do
   model=$(basename $f .dtb | sed 's/^sun50i-h700-anbernic-//')
   d=/w/out/kernel/dtb/$model.dtb
   cp arch/arm64/boot/dts/$f $d
   # the Wi-Fi slot is never used and its probe holds up init by ~150 ms
   fdtput -t s $d /soc/mmc@4021000 status disabled
-  cp $d /w/out/kernel/dtb-ddr3/$model.dtb
+  # The memory supply (DCDC3) is set by the boot loader, which differs by memory type: 1.1 V for DDR4, 1.2 V for DDR3. A range covering
+  # both keeps Linux from changing it (it sets a regulator only when min equals max, or when it is outside the range), so one device
+  # tree, and one update, fits both.
   dcdc3=$(fdtget -t s $d /__symbols__ reg_dcdc3)
-  fdtput -t u /w/out/kernel/dtb-ddr3/$model.dtb $dcdc3 regulator-min-microvolt 1200000
-  fdtput -t u /w/out/kernel/dtb-ddr3/$model.dtb $dcdc3 regulator-max-microvolt 1200000
+  fdtput -t u $d $dcdc3 regulator-min-microvolt 1100000
+  fdtput -t u $d $dcdc3 regulator-max-microvolt 1200000
 done
 cp /w/out/kernel/dtb/rg28xx.dtb /w/out/kernel/rg28xx.dtb
 cp .config /w/out/kernel/config
