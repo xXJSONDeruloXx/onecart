@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 extern uint8_t held[KEY_MAX + 1];
-extern int turbo_a, turbo_b;
 extern unsigned frame_no;   /* frames run (turbo's rhythm) */
 
 /* opens the event devices not opened yet (drivers that probe late are picked up by calling it again) */

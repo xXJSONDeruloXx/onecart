@@ -14,15 +14,17 @@ struct settings {
     int rewind_every;      /* frames between rewind snapshots; 0: no rewind */
     int autosave_minutes;  /* resume state written this often as well (crash safety); 0 = only at power off */
     int debug_seconds;     /* > 0: run this long, write a screenshot and the log, save, reboot (for testing without hands) */
-    int screen_filter;     /* 0: none; 1: scanlines; 2: LCD grid (the last row/column of each game pixel drawn at half brightness) */
+    int screen_filter;     /* 0: none; 1: scanlines; 2: LCD grid (after mGBA's shaders, see video.c) */
     int colors;            /* 0: as the game draws them; 1: the GBA LCD's colours (the core's colour correction) */
     int ghosting;          /* the core's interframe blending: 0 off, 1 simple, 2 smart, 3 LCD ghosting */
     int start_muted;       /* 1: every power-on starts at volume 0 (somewhere quiet), raised with the volume buttons */
     int usb_shell;         /* the maintenance shell on the USB serial console (init): 0 off, 1 on */
+    int menu_page;         /* the menu's page last shown: 0 the guide, 1 the menu, 2 the controls */
+    int menu_row;          /* the menu's row last chosen */
 };
 
 #define SETTINGS_DEFAULTS { .rotate = -1, .scale_fill = 1, .volume = 14, .brightness = 14, .ff_speed = 4, .rewind_seconds = 30, \
-                            .rewind_every = 6, .autosave_minutes = 5, .usb_shell = 1 }
+                            .rewind_every = 6, .autosave_minutes = 5, .usb_shell = 1, .menu_page = 1 }
 
 /* reads path over the values already in s (missing keys keep them), then clamps */
 void settings_read(const char *path, struct settings *s);

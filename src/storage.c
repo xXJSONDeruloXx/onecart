@@ -18,7 +18,8 @@ void *slurp(const char *path, size_t *size)
     if (fd < 0) return NULL;
     struct stat st;
     char *buf = NULL;
-    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && (buf = malloc(st.st_size))) {
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && (buf = malloc(st.st_size + 1))) {
+        buf[st.st_size] = 0;
         size_t got = 0, n = st.st_size;
         while (got < n) {
             ssize_t r = read(fd, buf + got, n - got);

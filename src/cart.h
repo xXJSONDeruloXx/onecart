@@ -10,6 +10,7 @@ extern volatile int core_options_changed;   /* colours or ghosting changed in th
 extern char card[256], gamedir[256];        /* the system card (settings, log) and the folder holding the game */
 extern char ini[512];                       /* onecart/settings.ini on the system card */
 extern char rom[512], sav[512], state[512];
+extern char sysdir[512];                    /* onecart/ on the system card: settings, logs, play time, guide places */
 
 /* the build's version (tools/build.sh: the release tag, or git describe) */
 #ifndef ONECART_VERSION
