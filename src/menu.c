@@ -76,9 +76,15 @@ static void menu_draw(int sel, const char *note)
     y += 34;
     char info[96], bat[48];
     battery_text(bat, sizeof bat);
-    int played = shown_once ? (int)(now() - first_frame_at) : 0;
-    snprintf(info, sizeof info, "%s   PLAYED %d:%02d", bat, played / 60, played % 60);
+    long played = played_total();
+    if (played >= 3600)
+        snprintf(info, sizeof info, "%s   PLAYED %ld:%02ld:%02ld", bat, played / 3600, played / 60 % 60, played % 60);
+    else
+        snprintf(info, sizeof info, "%s   PLAYED %ld:%02ld", bat, played / 60, played % 60);
     draw_text(menu_buf, lw, lh, x0, y, 2, 0xa0a0b0, info);
+    /* the firmware's version, at the right end of the line */
+    int vw = (int)strlen(ONECART_VERSION) * 12 - 2;
+    draw_text(menu_buf, lw, lh, lw - x0 - vw, y, 2, 0x808090, ONECART_VERSION);
     y += 34;
     for (int i = 0; i < M_COUNT; i++) {
         char row[64];

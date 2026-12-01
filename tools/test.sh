@@ -58,13 +58,18 @@ has "state -> .*: ok" "no state saved at power-off"
 [ -s "$card/$base.state" ] || fail "no .state file"
 no_tmp "$card"
 
-echo "== power cycles: each run resumes"
+echo "== power cycles: each run resumes, and the game's play time adds up across them"
+played() { grep " $name\$" "$card/onecart/playtime.txt" 2>/dev/null | cut -d' ' -f1; }
+before=$(played)
 for i in 1 2 3; do
   run > "$work/log"
   has "resumed" "run $i did not resume from the state"
   has "state -> .*: ok" "run $i saved no state at power-off"
 done
 no_tmp "$card"
+after=$(played)
+echo "play time: ${before:-none} -> ${after:-none} s"
+[ -n "$after" ] && [ "$after" -gt "${before:-0}" ] || fail "the play time did not add up across power cycles"
 
 if [ -n "${generated:-}" ]; then
   echo "== battery save"
