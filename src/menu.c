@@ -171,6 +171,7 @@ struct presses { int code[64]; int n; };
 static void collect_press(const struct input_event *ev, void *ctx)
 {
     struct presses *p = ctx;
+    if (ev->type == EV_SW && ev->code == SW_LID && ev->value == 1 && p->n < 64) { p->code[p->n++] = KEY_POWER; return; }
     if (ev->type != EV_KEY || ev->code > KEY_MAX || ev->value != 1 || p->n >= 64) return;
     p->code[p->n++] = ev->code;
     rep_press(ev->code);
