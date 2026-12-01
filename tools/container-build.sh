@@ -10,10 +10,11 @@ TINYALSA_TAG=1.1.1
 CC=aarch64-linux-gnu-gcc
 step() { echo "== $(date +%H:%M:%S) $*"; }
 
-if ! command -v cmake >/dev/null || ! command -v bison >/dev/null || ! command -v fdtput >/dev/null || ! command -v lz4 >/dev/null; then
+if ! command -v cmake >/dev/null || ! command -v bison >/dev/null || ! command -v fdtput >/dev/null || ! command -v lz4 >/dev/null \
+    || ! command -v ccache >/dev/null; then
   apt-get update -qq
   apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu make cmake git python3 ca-certificates curl mtools dosfstools fdisk \
-    bc bison flex libssl-dev libelf-dev rsync xz-utils cpio kmod patch device-tree-compiler lz4 >/dev/null
+    bc bison flex libssl-dev libelf-dev rsync xz-utils cpio kmod patch device-tree-compiler lz4 ccache >/dev/null
 fi
 cd /build
 [ -d mgba ] || git clone -q https://github.com/libretro/mgba.git mgba

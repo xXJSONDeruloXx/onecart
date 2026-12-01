@@ -15,8 +15,11 @@ IMAGE=debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a
 if [ -n "${ROM:-}" ]; then cp "$ROM" out/rom.gba; else rm -f out/rom.gba; fi
 # the version shown in the menu: the release's tag (tools/release.sh), otherwise where the checkout is (v0.3.1-2-gabc1234-dirty)
 ONECART_VERSION=${ONECART_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
+# ONECART_CCACHE=<folder>: the kernel's compiler cache in that folder rather than in the kept volume (CI saves the folder between runs)
+cache=()
+if [ -n "${ONECART_CCACHE:-}" ]; then mkdir -p "$ONECART_CCACHE"; cache=(-v "$(path "$ONECART_CCACHE"):/ccache" -e CCACHE_DIR=/ccache); fi
 MSYS_NO_PATHCONV=1 docker run --rm -e ONECART_VERSION="$ONECART_VERSION" -e DEBUG_SECONDS="${DEBUG_SECONDS:-}" -e SLOT1="${SLOT1:-}" \
   -e ROM_NAME="$(basename "${ROM:-}")" -e ONLY="${ONLY:-}" -v "$(path "$ROOT"):/w" -v onecart-build:/build -v onecart-kernel:/kbuild \
-  $IMAGE bash /w/tools/container-build.sh
+  "${cache[@]}" $IMAGE bash /w/tools/container-build.sh
 [ "${ONLY:-}" = userspace ] && { ls -l out/cart out/init; exit 0; }
 ls -l out/onecart.img out/kernel/Image

@@ -1,22 +1,26 @@
 name: Release
 
-# A release is a pushed version tag; its message is the release notes:
-#   git tag -a v0.3.4 -F notes.md && git push origin v0.3.4
+# A release is a pushed version tag; its message is the release notes (verbatim, so their ## headings stay):
+#   git tag -a --cleanup=verbatim v0.3.6 -F notes.md && git push origin v0.3.6
 on:
   push:
     tags: ['v*']
 
-permissions:
-  contents: write
-
 jobs:
-  release:
+  userspace:
+    uses: ./.github/workflows/userspace.yml
+  firmware:
+    uses: ./.github/workflows/firmware.yml
+    with:
+      version: ${{ github.ref_name }}
+
+  publish:
+    needs: [userspace, firmware]
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       # (checkout fetches the tag without its message)
       - name: Release notes from the tag
         run: |
@@ -24,24 +28,13 @@ jobs:
           git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
           [ -s notes.md ] || { echo "$GITHUB_REF_NAME has no message: tag with git tag -a"; exit 1; }
           cat notes.md
-      - uses: docker/setup-qemu-action@v3
+      - uses: actions/download-artifact@v4
         with:
-          platforms: arm64
-      - name: Unit tests
-        run: bash tools/unit-test.sh
-      - name: Headless tests under qemu
-        run: |
-          ONLY=userspace bash tools/build.sh
-          bash tools/test.sh
-      - name: Boot loaders
-        run: |
-          bash uboot/build.sh cart-ddr4
-          bash uboot/build.sh cart-ddr3
-      - name: Release files
-        run: bash tools/release.sh "$GITHUB_REF_NAME"
+          name: release
+          path: rel
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/rel/*.xz out/rel/*.zip out/rel/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" rel/*.xz rel/*.zip rel/SHA256SUMS \
             --verify-tag --title "OneCart $GITHUB_REF_NAME" --notes-file notes.md
