@@ -1,5 +1,7 @@
 # OneCart technical documentation
 
+For the native PortMaster experiment, see [one firmware for multiple games](hibernate.md).
+
 ## Building
 
 Docker is the only requirement. `tools/build.sh` builds the mGBA core, the frontend and init, the kernel (Linux 7.2 with ROCKNIX's H700
