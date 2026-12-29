@@ -1,6 +1,6 @@
 #!/bin/bash
 # Inside a disposable Debian trixie builder. Keep /build and /kbuild separate
-# from the stock OneCart volumes, and never put the disc inside this container.
+# from the stock OneCart volumes. The compiler does not need a disc.
 set -euo pipefail
 cd /build
 export DEBIAN_FRONTEND=noninteractive

@@ -1,5 +1,11 @@
 # Native OneCart on RG28XX
 
+For the downloadable two-card release, start with the [quick start](native-quickstart.md).
+The procedure below covers development hardware. To reproduce the release
+system image, build the firmware, install mtools in the builder and run
+`bash /w/tools/native-slot1.sh /path/to/onecart-v0.3.6.img.xz` with the
+original DDR4 image from the v0.3.6 release.
+
 The first cartridge runs the native ARM64 Burnout 3 port on OneCart's Linux
 kernel. The port reads the player's US PS2 disc image. Neither a PC nor
 PortMaster participates in startup. This is a development firmware for a
