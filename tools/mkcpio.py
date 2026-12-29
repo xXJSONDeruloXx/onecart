@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes the initramfs as a newc cpio (the kernel embeds and compresses it): /init, /cart, the mount points and /dev/console.
-   mkcpio.py out.cpio init cart"""
+   mkcpio.py out.cpio init cart [library ...]
+   Use - for cart when the firmware loads the executable from the card."""
 import os
 import stat
 import sys
@@ -11,7 +12,16 @@ for d in ("dev", "proc", "sys", "card"):
     entries.append((d, stat.S_IFDIR | 0o755, b"", (0, 0)))
 entries.append(("dev/console", stat.S_IFCHR | 0o600, b"", (5, 1)))
 for name, src in (("init", init), ("cart", cart)):
+    if name == "cart" and src == "-":
+        continue
     entries.append((name, stat.S_IFREG | 0o755, open(src, "rb").read(), (0, 0)))
+
+
+if sys.argv[4:]:
+    entries.append(("lib", stat.S_IFDIR | 0o755, b"", (0, 0)))
+    for path in sys.argv[4:]:
+        with open(path, "rb") as f:
+            entries.append(("lib/" + os.path.basename(path), stat.S_IFREG | 0o755, f.read(), (0, 0)))
 
 
 def header(ino, name, mode, size, rdev):
