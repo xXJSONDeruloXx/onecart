@@ -1,0 +1,10 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -11963,3 +11963,3 @@
+-    if (!isConformant) {
++    if (!isConformant && !SDL_getenv("ONECART_PANVK_TRIAL")) {
+         return 0;
+     }
+@@ -12471,1 +12471,1 @@
+-    features->desiredVulkan10DeviceFeatures.shaderClipDistance = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, true) ? VK_TRUE : VK_FALSE;
++    features->desiredVulkan10DeviceFeatures.shaderClipDistance = (!SDL_getenv("ONECART_PANVK_TRIAL") && SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, true)) ? VK_TRUE : VK_FALSE;

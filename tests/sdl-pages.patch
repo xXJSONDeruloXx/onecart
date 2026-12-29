@@ -1,0 +1,9 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -68,3 +68,3 @@
+-#define SMALL_ALLOCATION_THRESHOLD    2097152  // 2   MiB
+-#define SMALL_ALLOCATION_SIZE         16777216 // 16  MiB
+-#define LARGE_ALLOCATION_INCREMENT    67108864 // 64  MiB
++#define SMALL_ALLOCATION_THRESHOLD     524288  // 512 KiB
++#define SMALL_ALLOCATION_SIZE         2097152  // 2 MiB
++#define LARGE_ALLOCATION_INCREMENT    4194304  // 4 MiB

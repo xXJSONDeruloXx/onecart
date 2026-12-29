@@ -67,6 +67,7 @@ done
 
 # bump when the options below change
 CONFIG_REV=9
+if [ "${NATIVE_TRIAL:-0}" = 1 ]; then CONFIG_REV=9-native4; fi
 if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
   step "configuration"
   cd $K/linux
@@ -94,14 +95,23 @@ if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
     SLUB_DEBUG LEGACY_PTYS DRM_PANEL_SIMPLE; do
     scripts/config -d CONFIG_$opt
   done
+  if [ "${NATIVE_TRIAL:-0}" = 1 ]; then
+    scripts/config -e DRM_PANFROST -e EXT4_FS -e SWAP -e ZRAM -e ZRAM_BACKEND_LZ4 -e ZRAM_DEF_COMP_LZ4
+    scripts/config --set-str CONFIG_INITRAMFS_SOURCE /build/trial.cpio
+  fi
   make "${M[@]}" olddefconfig </dev/null >/dev/null
+  if [ "${NATIVE_TRIAL:-0}" = 1 ]; then
+    for opt in DRM_PANFROST EXT4_FS SWAP ZRAM; do grep -qx "CONFIG_$opt=y" .config || exit 1; done
+  fi
   for opt in KEXEC_FILE USB_G_SERIAL U_SERIAL_CONSOLE DRM_SUN4I DRM_PANEL_MIPI SND_SUN4I_CODEC MMC_SUNXI VFAT_FS MFD_AXP20X_I2C INPUT_AXP20X_PEK KEYBOARD_GPIO IIO BLK_DEV_INITRD DEVMEM; do grep -E "^CONFIG_$opt=y" .config || { echo "CONFIG_$opt did not stick"; grep -E "CONFIG_$opt" .config; exit 1; }; done
   for opt in SUNXI_WATCHDOG FRAMEBUFFER_CONSOLE CRYPTO_JITTERENTROPY; do grep -q "^CONFIG_$opt=y" .config && { echo "CONFIG_$opt is still in"; exit 1; }; done
   echo $CONFIG_REV > .onecart-config-rev
 fi
 
 cd $K/linux
-[ -f "$CPIO" ] && [ "$CPIO" != /w/out/initramfs.cpio ] && cp "$CPIO" /w/out/initramfs.cpio
+if [ "${NATIVE_TRIAL:-0}" != 1 ]; then
+  [ -f "$CPIO" ] && [ "$CPIO" != /w/out/initramfs.cpio ] && cp "$CPIO" /w/out/initramfs.cpio
+fi
 step "build"
 DTBS=$(cd arch/arm64/boot/dts && ls allwinner/sun50i-h700-anbernic-*.dts | sed 's/\.dts$/.dtb/')
 DTC_FLAGS=-@ make "${M[@]}" -j"$(nproc)" Image $DTBS >/tmp/kbuild.log 2>&1 || { tail -40 /tmp/kbuild.log; exit 1; }

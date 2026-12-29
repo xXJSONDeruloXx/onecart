@@ -1,0 +1,10 @@
+--- a/src/b3replay/live.cpp
++++ b/src/b3replay/live.cpp
+@@ -4750,2 +4750,7 @@
+         drawlist_scope.end();
++        // Mali G31: skip the shadow atlas and ambient occlusion depth pass.
++        if (drawn && !f.split && !frontend) {
++            fp.sun_shadow.on = false;
++            fp.surface.relief = fp.surface.sheen = fp.surface.ao = 0;
++        }
+         const std::uint64_t cpu_ns = b3live::now_ns();   // perf

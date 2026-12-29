@@ -1,0 +1,10 @@
+--- a/src/b3gfx/b3gfx_sdl.cpp
++++ b/src/b3gfx/b3gfx_sdl.cpp
+@@ -876,1 +876,1 @@
+-        si.mipmap_mode = opt.point || opt.mip_nearest ? SDL_GPU_SAMPLERMIPMAPMODE_NEAREST : SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
++        si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+@@ -879,2 +879,2 @@
+-        si.enable_anisotropy = opt.anisotropy > 1.0f;
+-        si.max_anisotropy = opt.anisotropy;
++        si.enable_anisotropy = false;
++        si.max_anisotropy = 1.0f;

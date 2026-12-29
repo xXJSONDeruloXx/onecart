@@ -1,0 +1,9 @@
+--- a/src/b3replay/livefeed.cpp
++++ b/src/b3replay/livefeed.cpp
+@@ -542,2 +542,6 @@
+ void LiveFeed::trim() {
++    // A menu tick can hold a decoded movie frame. The handheld has no replay
++    // or shot runner. Keep a second of history for interpolation and effects.
++    keep_ticks = 64;
++    constexpr std::size_t kWindowTicks = 64;
+     // (a longer keep_ticks holds race ticks only: a front-end tick carries the movie's captured picture, so 3600 of them
