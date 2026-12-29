@@ -11,6 +11,13 @@ patch -p1 < /w/tests/native-history.patch
 patch -p1 < /w/tests/native-light.patch
 patch -p1 < /w/tests/native-filter.patch
 patch -p1 < /w/tests/native-distance.patch
+bash /w/tools/native-shaders.sh
+cp /w/tests/native-cars.h src/b3replay/handheld_cars.h
+patch -p1 < /w/tests/native-cars.patch
+patch -p1 < /w/tests/native-lod.patch
+patch -p1 < /w/tests/native-range.patch
+patch -p1 < /w/tests/native-linear.patch
+patch -p1 < /w/tests/native-pace.patch
 args=(-j"${JOBS:-8}" CXX=aarch64-linux-gnu-g++ CC=aarch64-linux-gnu-gcc
       CXXFLAGS="-O2 -mcpu=cortex-a53 -g0" SDL3_CFLAGS=-I/build/sdk/include
       SDL3_LIBS="-L/build/sdk/lib -lSDL3 -Wl,-rpath-link,/usr/lib/aarch64-linux-gnu")

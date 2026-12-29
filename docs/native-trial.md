@@ -86,23 +86,59 @@ watch for repeated hashes. Blank frames can inflate the reported average.
 The game's VBlanks per second measure simulation progress, independently
 of how often the renderer presents a frame.
 
-Run `python -B tests/native-usb-test.py` for the host protocol checks.
+## Comparing runs
+
+From this checkout with an already prepared card, use the same game image
+and script for each run. In PowerShell, use a new log name for each build.
+
+    python -Bu tools/native-usb.py out/kernel/Image --race --seconds 205 2>&1 | Tee-Object -FilePath out/run.log
+    python -B tools/native-results.py out/run.log
+    python -B tests/native-usb-test.py
+    python -B tests/native-results-test.py
+
+The report uses Python 3.10+ and accepts multiple log paths. It uses the first and last panel
+samples between the VBlank 7200 and 9000 markers for driving FPS, and the
+three corresponding 600-tick intervals for simulation rate. Held frames
+come from the port's race motion summary. The panel hashes sample only
+every 30th presentation, so they can flag freezes but cannot establish
+that every displayed frame was unique. The log also contains periodic
+CPU and GPU clock readings, temperature and the port's timing samples.
 
 ## RG28XX results
 
-With the US C3_V1 Single Event and `--race --seconds 190`, the renderer
-reported 946 race frames at 11.9 FPS, up from 7.4 FPS with the same track
-visible before the extra culling and car detail changes. The front end
-averaged 42.6 FPS including movies. Captures at 40, 120 and 69 mph showed
-the course. The test ended cleanly and rebooted to stock OneCart.
+These are individual runs of US C3_V1 Single Event on the same handheld.
+Both FPS columns use panel timestamps. The port's internal counter omits
+the frame limiter's wait and includes shutdown frames. The race measurement
+starts at the first sample after the race marker and stops before shutdown.
+Race FPS includes the starting sequence and can include a crash. Driving
+FPS covers the matched interval described above. Every run used muted
+playback with mixing enabled.
+
+| Build | Race FPS | Driving FPS | Simulation VBlanks/s | Held motion frames |
+| --- | ---: | ---: | ---: | ---: |
+| Initial 320×240 (431fac3) | 11.8 | 11.3 | 32.9 | 0/789 |
+| Car batching and simpler shaders | 18.7 | 18.1 | 30.6 | 3/1430 |
+| Distance-based detail and full scene updates | 28.1 | 27.1 | 32.2 | 26/2140 |
+| Static geometry expanded at load, uncapped | 39.0 | 38.0 | 31.5 | 549/2966 |
+| Same renderer, 30 FPS race limit | 30.0 | 30.0 | 31.8 | 35/2729 |
 
 The offscreen backend submits route uploads separately. With batched
 uploads and whole-course rendering the car and HUD appeared over empty
-sky. The working version uses the game's visible units, skips track boxes
-outside the camera or beyond 170 m, and requests car LOD 2. Expect distant
-objects to pop in. Other tracks, split screen and long sessions are untested.
+sky. The working version uses the game's visible units and skips track
+boxes outside the camera or beyond 106 m (54 m for small objects). At
+load time it expands eligible static meshes in triangle order so the
+main pass can draw them without indexed fetches. This trades memory for
+GPU time. Keep the ordinary index path for meshes over 1,500,000 indices.
 
-Median race frame time was 84.3 ms, including 78.8 ms for draw and GPU
-waits. The simulation advanced about 31–36 VBlanks/s during driving against
-a target of 59.94. The audio engine reported 169 underruns over the trial.
-Further work needs both faster rendering and faster simulation.
+The race renderer groups parts by texture per vehicle, transforms and
+lights the vertices on the CPU and streams a shared pair of buffers. It
+uses car detail level 1 for nearby racers and level 0 farther away. The
+simplified daytime shaders and 8-bit scene format trade shading precision,
+reflections and some glass, paint and crash deformation details for speed.
+Expect distant objects to pop in. Other tracks, night races, split screen
+and long sessions are untested.
+
+The simulation targets 59.94 VBlanks/s. A higher presentation rate alone
+does not fix slow driving or audio underruns. Halving the scene update
+rate produced 334 held frames out of 1,764, so this build retains every
+simulation update and limits race presentation separately from the menus.

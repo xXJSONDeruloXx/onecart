@@ -1,0 +1,7 @@
+--- a/src/b3replay/live.cpp
++++ b/src/b3replay/live.cpp
+@@ -4903,1 +4903,3 @@
+-        if (ours) limit_fps = even_cap(limit_fps, double(refresh_hz));
++        if (ours) limit_fps = even_cap(limit_fps, double(refresh_hz));
++        // Keep the menus responsive and reserve time for the game thread in races.
++        if (drawn && !frontend && !f.split) limit_fps = 30.0;

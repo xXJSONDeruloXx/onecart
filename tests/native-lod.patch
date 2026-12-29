@@ -1,0 +1,12 @@
+--- a/src/b3replay/view.cpp
++++ b/src/b3replay/view.cpp
+@@ -4267,1 +4267,8 @@
+-        const int lod = car_lod >= 0 ? car_lod : game_lod(cam, v);
++        float range2 = 0;
++        for (int j = 0; j < 3; ++j) {
++            const float delta = v.main.r[3][j] - cam.m.r[3][j];
++            range2 += delta*delta;
++        }
++        // Level zero is the lowest detail. Keep closer race cars one level up.
++        const int lod = combine ? int(range2 < 14.f*14.f && v.kind == VehicleKind::kRaceCar)
++                                : car_lod >= 0 ? car_lod : game_lod(cam, v);

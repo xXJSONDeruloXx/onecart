@@ -87,6 +87,8 @@ int main(void)
         setenv("B3NATIVE_RUN_LOG", "0", 1);
         setenv("B3NATIVE_PAGE_LOG", "1", 1);
         setenv("B3_GPU_MARKS", "0", 1);
+        if (getenv("ONECART_RACE"))
+            setenv("B3_PERF_LOG", "/tmp/perf", 1);
         setenv("B3_PIPELINE_WARM", "0", 1);
         setenv("B3_CAR_REFLECTIONS", "off", 1);
         setenv("B3_LOADCACHE", "0", 1);
@@ -112,7 +114,7 @@ int main(void)
                         seconds ? seconds : "85",
                         "--render-args",
                         "--size 320x240 --msaa 1 --no-effects --driver vulkan --no-sun --no-bloom --no-blur "
-                        "--no-specular --no-reflection --no-room-env --car-reflections off --movie-fill black --car-lod 2",
+                        "--no-specular --no-reflection --no-room-env --car-reflections off --movie-fill black",
                         keys ? "--keys" : NULL,
                         keys,
                         NULL};
@@ -128,9 +130,31 @@ int main(void)
         if (result)
             break;
         memory(game);
+        const char *counters[] = {"/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq",
+                                  "/sys/class/devfreq/1800000.gpu/cur_freq",
+                                  "/sys/class/thermal/thermal_zone0/temp"};
+        unsigned long values[3] = {0};
+        for (int i = 0; i < 3; ++i) {
+            FILE *f = fopen(counters[i], "r");
+            if (f) {
+                if (fscanf(f, "%lu", &values[i]) != 1)
+                    values[i] = 0;
+                fclose(f);
+            }
+        }
+        printf("clocks: CPU %lu MHz GPU %lu MHz SoC %lu C\n", values[0] / 1000, values[1] / 1000000, values[2] / 1000);
         sleep(4);
     }
     printf("\ngame status=%d\n", status);
+    FILE *perf = fopen("/tmp/perf", "r");
+    if (perf) {
+        char line[4096];
+        unsigned sample = 0;
+        while (fgets(line, sizeof line, perf))
+            if (line[0] == '#' || ++sample % 5 == 0)
+                printf("perf %s", line);
+        fclose(perf);
+    }
     gpu_log();
     const char *files[] = {"/tmp/early.bgra", "/tmp/middle.bgra", "/tmp/frame.bgra"};
     for (int i = 0; i < 3; i++) {

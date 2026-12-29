@@ -1,0 +1,12 @@
+--- a/src/b3replay/live.cpp
++++ b/src/b3replay/live.cpp
+@@ -4407,1 +4407,5 @@
+-                        unsigned mask = 63;
++                        const float extent = std::max({d.bounds[3] - d.bounds[0], d.bounds[4] - d.bounds[1],
++                                                       d.bounds[5] - d.bounds[2]});
++                        // Keep long road sections ahead of roadside props.
++                        const float reach = extent < 18.f ? 54.f : 106.f;
++                        unsigned mask = 63;
+@@ -4418,1 +4422,1 @@
+-                                    ((v > edge)<<3) | ((w < 0)<<4) | ((w > 170)<<5);
++                                    ((v > edge)<<3) | ((w < 0)<<4) | ((w > reach)<<5);

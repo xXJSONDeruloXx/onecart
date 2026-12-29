@@ -1,0 +1,16 @@
+--- a/src/b3replay/view.cpp
++++ b/src/b3replay/view.cpp
+@@ -4231,1 +4231,2 @@
++#include "handheld_cars.h"
+ void View::vehicle_draws(b3gfx::Device& dev, const Camera& cam, const std::vector<Vehicle>& vehicles, const std::vector<Vehicle>& lights,
+@@ -4234,1 +4235,4 @@
++    static thread_local HandheldCars batch;
++    const bool combine = game_cull && hide_own && !mirror_view_;
++    if (combine) batch.reset();
+     assign_rival_cars(vehicles, heads);   // rivalpercar: RIVAL PAINT Per car's schemes for this frame
+@@ -4378,3 +4382,5 @@
+         }
++        if (combine && !incar_own) batch.append(cm->scene.model, out, first);
+     }
++    if (combine) batch.submit(dev, out);
+ }

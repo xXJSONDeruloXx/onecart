@@ -1,0 +1,44 @@
+--- a/src/b3view/scene.cpp
++++ b/src/b3view/scene.cpp
+@@ -338,2 +338,19 @@
+-    const b3gfx::BufferId vb = dev.create_vertex_buffer(reinterpret_cast<const b3gfx::Vertex*>(m.vertices.data()), m.vertices.size());
+-    const b3gfx::BufferId ib = dev.create_index_buffer(m.indices.data(), m.indices.size());
++    b3gfx::BufferId vb = b3gfx::kNone, ib = b3gfx::kNone;
++    if (prelit && m.indices.size() >= 1024 && m.indices.size() <= 1500000 &&
++        *std::max_element(m.indices.begin(), m.indices.end()) < m.vertices.size()) {
++        // Resolve the PS2 index stream once at load time for static track draws.
++        std::vector<b3gfx::Vertex> stream(m.indices.size());
++        std::vector<std::uint32_t> order(m.indices.size());
++        for (size_t i = 0; i < order.size(); ++i) {
++            std::memcpy(&stream[i], &m.vertices[m.indices[i]], sizeof stream[i]);
++            order[i] = std::uint32_t(i);
++        }
++        std::fprintf(stderr, "linear: %zu to %zu vertices\n", m.vertices.size(), stream.size());
++        vb = dev.create_vertex_buffer(stream.data(), stream.size());
++        ib = dev.create_index_buffer(order.data(), order.size());
++    } else {
++        std::fprintf(stderr, "indexed: %zu vertices %zu indices\n", m.vertices.size(), m.indices.size());
++        vb = dev.create_vertex_buffer(reinterpret_cast<const b3gfx::Vertex*>(m.vertices.data()), m.vertices.size());
++        ib = dev.create_index_buffer(m.indices.data(), m.indices.size());
++    }
++
+--- a/src/b3gfx/b3gfx_sdl.cpp
++++ b/src/b3gfx/b3gfx_sdl.cpp
+@@ -1282,2 +1282,9 @@
++    std::vector<unsigned char> linear_;
+     BufferId create_index_buffer(const std::uint32_t* idx, std::size_t count) override {
+-        return make_buffer(SDL_GPU_BUFFERUSAGE_INDEX, idx, count * 4);
++        BufferId id = make_buffer(SDL_GPU_BUFFERUSAGE_INDEX, idx, count * 4);
++        if (id != kNone && count >= 1024) {
++            size_t j = 0;
++            while (j < count && idx[j] == j) ++j;
++            if (j == count) { linear_.resize(id + 1); linear_[id] = 1; }
++        }
++        return id;
+@@ -5043,2 +5050,5 @@
+-        SDL_DrawGPUIndexedPrimitives(pass, it.index_count, 1, it.first_index, 0, 0);
++        if (it.indices < linear_.size() && linear_[it.indices])
++            SDL_DrawGPUPrimitives(pass, it.index_count, 1, it.first_index, 0);
++        else
++            SDL_DrawGPUIndexedPrimitives(pass, it.index_count, 1, it.first_index, 0, 0);
+     }

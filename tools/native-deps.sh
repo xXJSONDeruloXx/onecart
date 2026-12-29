@@ -8,7 +8,7 @@ dpkg --add-architecture arm64
 echo "deb http://deb.debian.org/debian trixie-backports main" >/etc/apt/sources.list.d/bp.list
 apt-get update -qq
 apt-get install -y --no-install-recommends gcc libc6-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-  make cmake git python3 ca-certificates curl bc bison flex libssl-dev libelf-dev rsync xz-utils cpio \
+  make cmake git python3 ca-certificates curl bc bison flex libssl-dev libelf-dev rsync xz-utils cpio glslang-tools \
   kmod patch device-tree-compiler lz4 ccache zlib1g-dev:arm64 libvulkan-dev:arm64 pkg-config \
   libdrm-dev:arm64 libgbm-dev:arm64 libudev-dev:arm64 libasound2-dev:arm64 libegl-dev:arm64 libgles-dev:arm64
 apt-get install -y --no-install-recommends -t trixie-backports mesa-vulkan-drivers:arm64
