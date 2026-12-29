@@ -52,8 +52,7 @@ SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID id, const SDL_Audio
     typeof(&SDL_OpenAudioDeviceStream) real_open = dlsym(RTLD_NEXT, "SDL_OpenAudioDeviceStream");
     SDL_AudioStream *s = real_open(id, spec, cb, user);
     if (s && id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
-        if (!getenv("ONECART_RACE") && !output)
-            level = 4;
+        /* Cold starts are silent until the player raises the volume. */
         SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(s);
         if (!gain(dev)) {
             SDL_DestroyAudioStream(s);

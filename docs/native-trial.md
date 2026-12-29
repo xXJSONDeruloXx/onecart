@@ -1,5 +1,7 @@
 # RG28XX native game trial
 
+For the standalone cartridge see [Native OneCart](native-cartridge.md).
+
 The stock USB shell uploads a kernel into RAM. OneCart saves the current
 game and kexec starts the trial. The trial has a watchdog and reboots to
 the system card. Start from ordinary OneCart with its USB shell enabled.
@@ -59,8 +61,8 @@ Finally build with `bash /w/tools/native-trial.sh game` and run the host
 command without --disc. The game trial mounts the data partition read-only.
 It uses single-sample rendering and bilinear filtering, disables several
 effects and keeps user data in RAM. The trial uses the game's own audio
-through SDL and ALSA on hw:0,0. Manual play starts at 4/20. Automated
-race runs start muted. The volume keys adjust playback gain in 20 steps
+through SDL and ALSA on hw:0,0. All runs start muted.
+The volume keys adjust playback gain in 20 steps
 and show a bar for 1.2 seconds. Audio gaps occur when simulation runs late.
 The timed run is for diagnosis. It has no persistent
 saves, permanent boot selector or hibernation.

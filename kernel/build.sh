@@ -109,7 +109,9 @@ if [ "$(cat $K/linux/.onecart-config-rev 2>/dev/null)" != $CONFIG_REV ]; then
 fi
 
 cd $K/linux
-if [ "${NATIVE_TRIAL:-0}" != 1 ]; then
+if [ "${NATIVE_TRIAL:-0}" = 1 ]; then
+  if [ "$CPIO" != /build/trial.cpio ]; then cp "$CPIO" /build/trial.cpio; fi
+else
   [ -f "$CPIO" ] && [ "$CPIO" != /w/out/initramfs.cpio ] && cp "$CPIO" /w/out/initramfs.cpio
 fi
 step "build"

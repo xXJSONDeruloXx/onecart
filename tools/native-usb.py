@@ -1,4 +1,4 @@
-"""Boot from RAM. Only the separate copy trial writes to slot 2."""
+"""Boot from RAM. The disc copy and cartridge installer write to slot 2."""
 
 import argparse
 import re
